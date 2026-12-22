@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>桌台看板 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="topbar">
+  <h1>桌台看板 · 天河店</h1>
+  <div class="meta">
+    <span class="role-badge role-CASHIER">CASHIER</span>张三　班次 SHF-20261221-001　营业日 2026-12-21
+  </div>
+</div>
+
+<div class="anno">
+  <b>标注交接稿 · 桌台看板</b> · 归属 <code>WP-03</code> · 覆盖 <code>F-010</code>、<code>F-011</code><br>
+  <b>关键约束</b>：看板<b>不返回任何金额字段</b>。WAITER 也能看这张页，所以订单只显示订单号与菜品状态，不显示金额。<br>
+  <b>状态三色</b>：灰 = FREE 可带位　黄 = SEATED 已带位待开台　红 = ORDERED 已开台点餐中。
+</div>
+
+<div class="card">
+  <h2>大厅</h2>
+  <div class="grid grid-4">
+
+    <div class="tbl FREE" data-f="F-010">
+      <div class="no">A01</div>
+      <div class="st">空闲 · 4 座</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">带位</span></div>
+    </div>
+
+    <div class="tbl SEATED" data-f="F-010">
+      <div class="no">A02</div>
+      <div class="st">已带位 · 3 人</div>
+      <div style="margin-top:8px"><span class="btn primary" style="font-size:12px;padding:4px 10px" data-f="F-021">开台</span></div>
+    </div>
+
+    <div class="tbl ORDERED" data-f="F-011">
+      <div class="no">A03</div>
+      <div class="st">ORD-20261221-0007</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">加菜 / 结账</span></div>
+    </div>
+
+    <div class="tbl FREE">
+      <div class="no">A04</div>
+      <div class="st">空闲 · 4 座</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">带位</span></div>
+    </div>
+
+    <div class="tbl ORDERED" data-f="F-011">
+      <div class="no">A05</div>
+      <div class="st">ORD-20261221-0008</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">加菜 / 结账</span></div>
+    </div>
+
+    <div class="tbl FREE">
+      <div class="no">A06</div>
+      <div class="st">空闲 · 2 座</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">带位</span></div>
+    </div>
+
+    <div class="tbl SEATED" data-f="F-010">
+      <div class="no">A07</div>
+      <div class="st">已带位 · 6 人</div>
+      <div style="margin-top:8px"><span class="btn primary" style="font-size:12px;padding:4px 10px">开台</span></div>
+    </div>
+
+    <div class="tbl FREE">
+      <div class="no">A08</div>
+      <div class="st">空闲 · 4 座</div>
+      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">带位</span></div>
+    </div>
+
+  </div>
+</div>
+
+<div class="anno">
+  <b>带位弹窗</b>（<code>F-010</code>）<br>
+  只需一个字段：<b>人数</b>（必填，≥1）。带位<b>不创建订单</b>，订单由收银员开台时创建。<br>
+  提交后桌台由 FREE 转 SEATED。并发带位同一桌台只能成功一笔，另一笔返回 <code>40904</code>「该桌台已被占用」。
+</div>
+
+<div class="anno">
+  <b>开台</b>（<code>F-021</code>）<br>
+  只有 SEATED 状态的桌台显示「开台」按钮。<br>
+  开台前置校验：<b>本门店必须存在 OPEN 班次</b>，否则返回 <code>40915</code>「请先开班」。<br>
+  <b>WAITER 看不到「开台」按钮</b>——服务员只带位，不开台（<code>F-021</code> 验收：WAITER 调用开台接口返回 40301）。
+</div>
+
+<div class="anno">
+  <b>权限差异</b>（同一页面，不同角色看到不同内容）<br>
+  <span class="role-badge role-WAITER">WAITER</span>可带位、可看状态；<b>无「开台」「加菜/结账」按钮</b>；订单信息只有订单号<br>
+  <span class="role-badge role-CASHIER">CASHIER</span>可带位、可开台、可加菜结账<br>
+  <span class="role-badge role-MANAGER">MANAGER</span>同上，另可维护桌台档案<br>
+  <span class="role-badge role-OWNER">OWNER</span>可切换门店查看看板，但不能在收银台操作
+</div>
+
+</div>
+</body>
+</html>

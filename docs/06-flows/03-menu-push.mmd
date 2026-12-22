@@ -1,0 +1,45 @@
+%% 菜单变更实时下发与版本兜底
+%% 覆盖 F-016 / F-017 / F-018 / F-019 / F-020
+%% 依据 03-implementation-spec.md §3.11
+%% 核心设计：推送只带版本号，正确性靠三条兜底，不依赖推送
+flowchart TD
+    A[店长估清某菜品] --> B[POST /menu/store-items/{id}/sold-out]
+    B --> C[事务开始]
+    C --> D[UPDATE store_items<br/>sold_out = true + 原因]
+    D --> E[UPDATE menu_versions<br/>version = version + 1]
+    E --> F[写操作日志]
+    F --> G[事务提交]
+    G --> H[事务外: WebSocket 广播]
+    H --> I{推送成功?}
+    I -- 是 --> J[收银端收到 menu_changed<br/>含 store_id 与新版本号]
+    I -- 否 --> K[仅记录告警日志<br/>不回滚菜单变更]
+    J --> L[收银端调 GET /menu/full]
+    K --> M[靠兜底机制发现]
+
+    subgraph 兜底1["兜底一 · 进入点餐前校验"]
+        N[收银端进入点餐界面] --> O[调 GET /menu/full]
+        O --> P{本地版本 < 服务端版本?}
+        P -- 是 --> L
+        P -- 否 --> Q[使用本地缓存]
+    end
+
+    subgraph 兜底2["兜底二 · 重连后强制拉取"]
+        R[WebSocket 断线重连] --> S[必须重新拉取全量菜单]
+        S --> L
+    end
+
+    subgraph 兜底3["兜底三 · 服务端二次校验"]
+        T[下单请求] --> U[服务端校验菜品可见性<br/>上架 AND 未估清 AND 未过期]
+        U --> V{通过?}
+        V -- 否 --> W[40916 / 40917 / 40918]
+        V -- 是 --> X[下单成功]
+    end
+
+    L --> Y[刷新菜单界面]
+    M --> 兜底1
+    Q --> 兜底3
+    Y --> 兜底3
+
+    style K fill:#fff4e0
+    style W fill:#ffe0e0
+    style X fill:#e0ffe0

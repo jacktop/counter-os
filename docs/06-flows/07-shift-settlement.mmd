@@ -1,0 +1,53 @@
+%% 交班实盘与日末对账
+%% 覆盖 F-055 / F-056 / F-057
+%% 依据 03-implementation-spec.md §2.4 营业日切分规则
+flowchart TD
+    A[收银员开班] --> A1[POST /shifts/open]
+    A1 --> A2{本门店已有 OPEN 班次?}
+    A2 -- 是 --> A3[40941]
+    A2 -- 否 --> A4[登记 opening_cash_fen<br/>business_date 按门店切分时刻计算]
+    A4 --> B[营业中: 订单与支付归属该班次]
+
+    B --> C[收银员交班]
+    C --> D[POST /shifts/{id}/close<br/>录入 closing_cash_fen 实盘]
+    D --> E[事务开始 锁定班次]
+    E --> F{本班次有 OPEN 订单?}
+    F -- 是 --> G[40942 仍有未结账订单]
+    F -- 否 --> H[汇总本班次现金收退]
+    H --> I["expected = opening_cash<br/>+ 现金实收<br/>- 现金退款"]
+    I --> J["cash_diff = closing - expected"]
+    J --> K{cash_diff != 0?}
+    K -- 是 --> L{已填差异说明?}
+    L -- 否 --> M[40001 请填写差异说明]
+    L -- 是 --> N[条件 UPDATE shifts<br/>SET status = CLOSED<br/>WHERE status = OPEN]
+    K -- 否 --> N
+    N --> O[写操作日志]
+    O --> P[事务提交]
+    P --> Q[交班单生成<br/>含各支付方式明细汇总]
+
+    Q --> R[营业日结束<br/>按门店 business_day_cutoff 判定]
+    R --> S[定时任务: 日末对账]
+    S --> T{该营业日日结单已存在?}
+    T -- 是 --> U[跳过 不重复生成]
+    T -- 否 --> V[事务开始]
+    V --> W[汇总该营业日 SETTLED 订单<br/>与 SUCCESS 支付]
+    W --> X[分方式汇总<br/>cash / wechat / alipay<br/>stored / debt]
+    X --> Y[单独统计退单数与冲正金额]
+    Y --> Z[插入 daily_settlements<br/>status = AUTO]
+    Z --> AA[事务提交]
+
+    AA --> AB[店长确认]
+    AB --> AC{存在差异?}
+    AC -- 否 --> AD[status = CONFIRMED]
+    AC -- 是 --> AE{已填处理说明?}
+    AE -- 否 --> AF[40001 请填写处理说明]
+    AE -- 是 --> AG[status = ADJUSTED]
+    AD --> AH[确认后不可再改]
+    AG --> AH
+
+    style A3 fill:#ffe0e0
+    style G fill:#ffe0e0
+    style M fill:#ffe0e0
+    style AF fill:#ffe0e0
+    style Q fill:#e0ffe0
+    style AH fill:#e0ffe0

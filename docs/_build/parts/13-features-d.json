@@ -1,0 +1,1312 @@
+{
+  "features": [
+    {
+      "id": "F-054",
+      "module": "交班与对账",
+      "name": "班次开启",
+      "desc": "收银员开班并登记备用金，之后的订单与支付全部归属该班次。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）日末自动对账，交班时把当班账结清楚。",
+      "entities": [
+        "E-020",
+        "E-002",
+        "E-001"
+      ],
+      "rules": [
+        "同一门店同一时刻只能有一个 OPEN 班次",
+        "开班必须登记备用金金额",
+        "营业日按门店 business_day_cutoff 切分"
+      ],
+      "depends_on": [
+        "F-008"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/shifts/open"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-020",
+            "name": "opening_cash_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "备用金，整数分，≥0"
+          },
+          {
+            "entity": "E-020",
+            "name": "business_date",
+            "type": "date",
+            "required": true,
+            "constraint": "服务端按门店切分时刻计算，客户端不得指定"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "OPEN",
+            "trigger": "开班",
+            "reversible": false,
+            "note": "交班后转为 CLOSED"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "本门店已有 OPEN 班次",
+            "handling": "拒绝",
+            "code": "40941",
+            "user_message": "本门店已有未交班的班次"
+          },
+          {
+            "case": "备用金为负数",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "备用金不能为负"
+          },
+          {
+            "case": "调用方非 MANAGER 且非 CASHIER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "调用方无门店归属",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "shifts.store_id",
+            "shifts.status"
+          ],
+          "transaction_boundary": "单个事务内：条件查询本门店 OPEN 班次 → 插入 shifts → 写操作日志",
+          "lock_scope": "按 store_id 行级；并发开班靠「同门店仅一个 OPEN」的条件校验拦截，后者返回 40941",
+          "idempotent": false,
+          "on_failure": "整体回滚，不产生班次"
+        },
+        "acceptance": [
+          "开班成功后本门店可正常开台点餐结账",
+          "同门店重复开班被拒绝且返回 40941",
+          "两个收银员同时开班只成功一个",
+          "备用金记录在班次上并计入交班应有现金",
+          "班次归属的营业日按门店切分时刻计算，不是自然日",
+          "开班操作产生操作日志"
+        ]
+      }
+    },
+    {
+      "id": "F-055",
+      "module": "交班与对账",
+      "name": "交班与现金实盘",
+      "desc": "收银员交班，录入实盘现金金额，系统计算应有现金与差异。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）日末自动对账，交班时把当班账结清楚。",
+      "entities": [
+        "E-020",
+        "E-010",
+        "E-008"
+      ],
+      "rules": [
+        "应有现金 = 备用金 + 本班次现金实收 - 本班次现金退款",
+        "差异 = 实盘现金 - 应有现金，可为负",
+        "存在差异时必须填写差异说明",
+        "交班后本班次不可再产生订单与支付"
+      ],
+      "depends_on": [
+        "F-054"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/shifts/{id}/close"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-020",
+            "name": "closing_cash_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "实盘现金，整数分，≥0"
+          },
+          {
+            "entity": "E-020",
+            "name": "expected_cash_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "服务端计算，客户端不得传入"
+          },
+          {
+            "entity": "E-020",
+            "name": "cash_diff_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "服务端计算，可为负"
+          },
+          {
+            "entity": "E-020",
+            "name": "diff_reason",
+            "type": "string",
+            "required": false,
+            "constraint": "差异不为 0 时必填，1-200 位"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "OPEN",
+            "to": "CLOSED",
+            "trigger": "交班",
+            "reversible": false,
+            "note": "交班后班次关闭，不可再产生订单与支付"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "本班次仍有 OPEN 状态的订单",
+            "handling": "拒绝交班",
+            "code": "40942",
+            "user_message": "本班次仍有未结账订单，请先结清"
+          },
+          {
+            "case": "存在现金差异但未填差异说明",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "请填写现金差异说明"
+          },
+          {
+            "case": "班次不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40943",
+            "user_message": "该班次已交班"
+          },
+          {
+            "case": "班次不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "实盘现金为负数",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "实盘现金不能为负"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "shifts.status",
+            "orders.shift_id"
+          ],
+          "transaction_boundary": "单个事务内：锁定班次 → 校验无 OPEN 订单 → 汇总本班次现金收退 → 计算应有现金与差异 → 更新班次为 CLOSED → 写操作日志",
+          "lock_scope": "按 shift_id 行级锁定；班次状态更新用条件 UPDATE（WHERE status='OPEN'）防止重复交班",
+          "idempotent": true,
+          "idempotency_key": "重复交班命中条件 UPDATE 影响行数为 0，返回首次交班结果",
+          "on_failure": "整体回滚，班次保持 OPEN"
+        },
+        "acceptance": [
+          "交班后班次状态为 CLOSED，本班次无法再开台结账",
+          "应有现金等于备用金加本班次现金实收减现金退款",
+          "实盘与应有不一致时差异被记录且必须填写说明",
+          "本班次仍有未结账订单时交班被拒绝",
+          "重复交班不产生两份交班记录",
+          "交班结果可在交班单中查到各支付方式的明细汇总"
+        ]
+      }
+    },
+    {
+      "id": "F-056",
+      "module": "交班与对账",
+      "name": "日末自动对账",
+      "desc": "营业日结束后自动生成该门店的日结单，汇总当日全部金额。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）日末自动对账，交班时把当班账结清楚。",
+      "entities": [
+        "E-021",
+        "E-008",
+        "E-010",
+        "E-002"
+      ],
+      "rules": [
+        "日结单按门店与营业日唯一，一个营业日一张",
+        "汇总只统计 SETTLED 订单与 SUCCESS 支付，退单单独统计",
+        "自动生成的日结单状态为 AUTO，需人工确认",
+        "生成失败不影响门店继续营业"
+      ],
+      "depends_on": [
+        "F-055"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/settlements"
+        },
+        {
+          "kind": "script",
+          "ref": "server/jobs/daily-settlement.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可查全部门店"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true,
+            "note": "可查全部门店"
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-021",
+            "name": "business_date",
+            "type": "date",
+            "required": true,
+            "constraint": "营业日"
+          },
+          {
+            "entity": "E-021",
+            "name": "receivable_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "应收合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "cash_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "现金实收合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "wechat_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "微信实收合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "alipay_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "支付宝实收合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "stored_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "储值抵扣合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "debt_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "新增挂账合计"
+          },
+          {
+            "entity": "E-021",
+            "name": "refund_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "退单冲正合计"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "AUTO",
+            "trigger": "营业日结束自动生成",
+            "reversible": false,
+            "note": "需人工确认"
+          },
+          {
+            "from": "AUTO",
+            "to": "CONFIRMED",
+            "trigger": "店长确认",
+            "reversible": false,
+            "note": "确认后不可再改"
+          },
+          {
+            "from": "AUTO",
+            "to": "ADJUSTED",
+            "trigger": "差异处理后确认",
+            "reversible": false,
+            "note": "需填写处理说明"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "该营业日的日结单已存在",
+            "handling": "跳过，不重复生成",
+            "code": "40944",
+            "user_message": "该营业日已对账"
+          },
+          {
+            "case": "该营业日仍有未交班的班次",
+            "handling": "生成日结单但在响应中提示存在未交班班次",
+            "code": "40945",
+            "user_message": "该营业日仍有未交班班次"
+          },
+          {
+            "case": "定时任务执行失败",
+            "handling": "记录运行日志并在下次调度时重试；不影响门店营业",
+            "code": "50001",
+            "user_message": "内部错误"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "daily_settlements.store_id",
+            "daily_settlements.business_date"
+          ],
+          "transaction_boundary": "单个事务内：汇总该营业日的订单与支付 → 插入 daily_settlements → 写操作日志",
+          "lock_scope": "按 (store_id, business_date) 唯一约束；并发生成靠唯一约束拦截，重复即跳过",
+          "idempotent": true,
+          "idempotency_key": "(store_id, business_date) 唯一，重复执行不产生第二张日结单",
+          "on_failure": "整体回滚，不留下不完整的日结单"
+        },
+        "acceptance": [
+          "日结单的各支付方式合计等于当日全部 SUCCESS 支付记录的分方式汇总",
+          "日结单的应收合计等于当日全部 SETTLED 订单的 receivable_fen 之和",
+          "退单数量与冲正金额单独统计，不混入实收",
+          "一个营业日只生成一张日结单，重复执行不产生第二张",
+          "自动生成的日结单状态为 AUTO，需人工确认",
+          "生成任务失败时门店仍可继续营业",
+          "营业日按门店切分时刻划分，不是自然日"
+        ]
+      }
+    },
+    {
+      "id": "F-057",
+      "module": "交班与对账",
+      "name": "对账差异处理",
+      "desc": "店长确认日结单，登记并处理差异。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）日末自动对账，交班时把当班账结清楚。",
+      "entities": [
+        "E-021",
+        "E-020"
+      ],
+      "rules": [
+        "确认后日结单不可再修改",
+        "存在差异时必须填写处理说明",
+        "差异处理不修改原始订单与支付记录"
+      ],
+      "depends_on": [
+        "F-056"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/settlements/{id}/confirm"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-021",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "AUTO → CONFIRMED / ADJUSTED"
+          },
+          {
+            "entity": "E-021",
+            "name": "adjust_note",
+            "type": "string",
+            "required": false,
+            "constraint": "存在差异时必填，1-200 位"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "AUTO",
+            "to": "CONFIRMED",
+            "trigger": "无差异确认",
+            "reversible": false
+          },
+          {
+            "from": "AUTO",
+            "to": "ADJUSTED",
+            "trigger": "有差异确认",
+            "reversible": false,
+            "note": "需填写处理说明"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "日结单不是 AUTO 状态",
+            "handling": "拒绝",
+            "code": "40946",
+            "user_message": "该日结单已确认"
+          },
+          {
+            "case": "存在差异但未填处理说明",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "请填写差异处理说明"
+          },
+          {
+            "case": "日结单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "调用方为 CASHIER 或 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "daily_settlements.status"
+          ],
+          "transaction_boundary": "单个事务内：锁定日结单 → 校验状态 → 更新状态与处理说明 → 写操作日志",
+          "lock_scope": "按 settlement_id 行级锁定；状态更新用条件 UPDATE（WHERE status='AUTO'）",
+          "idempotent": true,
+          "idempotency_key": "重复确认命中条件 UPDATE 影响行数为 0，返回首次结果",
+          "on_failure": "整体回滚，日结单保持 AUTO"
+        },
+        "acceptance": [
+          "确认后日结单状态为 CONFIRMED 或 ADJUSTED，不可再修改",
+          "存在差异时未填处理说明的确认被拒绝",
+          "差异处理不修改任何原始订单与支付记录",
+          "重复确认不产生第二次状态变更",
+          "确认记录了操作人与时间",
+          "收银员无法确认日结单"
+        ]
+      }
+    },
+    {
+      "id": "F-058",
+      "module": "报表",
+      "name": "门店营业报表",
+      "desc": "按门店与日期范围查看营业额、订单数、客单价与支付方式构成。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板要看每天的营业报表，最好手机上也能看。",
+      "entities": [
+        "E-008",
+        "E-010",
+        "E-021",
+        "E-002"
+      ],
+      "rules": [
+        "报表数据来源为订单与支付记录的实时聚合，不依赖日结单",
+        "报表中的储值抵扣金额属于营业数据，不受储值数据隔离限制",
+        "MANAGER 与 CASHIER 只能看本门店，CASHIER 无报表权限"
+      ],
+      "depends_on": [
+        "F-035"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/reports/daily"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可查全部门店"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true,
+            "note": "可查全部门店"
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "receivable_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "营业额，聚合值"
+          },
+          {
+            "entity": "E-008",
+            "name": "created_at",
+            "type": "datetime",
+            "required": true,
+            "constraint": "按营业日聚合的基准时间"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方为 CASHIER 或 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "请求的门店不属于调用方",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "日期范围超过 366 天",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "查询范围不能超过一年"
+          },
+          {
+            "case": "日期范围起止颠倒",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "起止日期不正确"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "报表中的营业额等于该范围内全部 SETTLED 订单的 receivable_fen 之和",
+          "支付方式构成等于该范围内各方式 SUCCESS 支付记录的汇总",
+          "客单价等于营业额除以订单数，订单数为 0 时显示为 0 而非报错",
+          "退单数量与金额单独列出，不计入营业额",
+          "MANAGER 只能查到本门店数据",
+          "报表在手机浏览器上可正常展示，宽度自适应",
+          "报表中的储值抵扣金额可见，但不含任何会员储值余额"
+        ]
+      }
+    },
+    {
+      "id": "F-059",
+      "module": "报表",
+      "name": "多门店汇总报表",
+      "desc": "老板与老板娘查看全部门店的汇总与对比。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板要看每天的营业报表，最好手机上也能看。",
+      "entities": [
+        "E-008",
+        "E-002",
+        "E-021"
+      ],
+      "rules": [
+        "仅 OWNER 与 MEMBER_OWNER 可调用"
+      ],
+      "depends_on": [
+        "F-058"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/reports/stores"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false,
+            "note": "店长只看本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-002",
+            "name": "name",
+            "type": "string",
+            "required": true,
+            "constraint": "门店名"
+          },
+          {
+            "entity": "E-008",
+            "name": "receivable_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "该门店营业额"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方为 MANAGER、CASHIER 或 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "日期范围超过 366 天",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "查询范围不能超过一年"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "汇总行的各门店金额之和等于全部门店营业额合计",
+          "包含每个门店的订单数、营业额、客单价与支付方式构成",
+          "MANAGER 调用返回 40301",
+          "结果按营业额降序排列",
+          "手机浏览器上可正常展示"
+        ]
+      }
+    },
+    {
+      "id": "F-060",
+      "module": "打印与外设",
+      "name": "结账小票打印",
+      "desc": "结账成功后打印小票，含订单明细、优惠、实收与支付方式构成。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-023",
+        "E-008",
+        "E-010"
+      ],
+      "rules": [
+        "小票内容在结账事务内生成快照，打印失败不影响结账",
+        "小票可重打，重打次数记录在打印任务上",
+        "一期不做电子发票"
+      ],
+      "depends_on": [
+        "F-035"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/print-receipt"
+        },
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/print-jobs/{id}"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-023",
+            "name": "job_type",
+            "type": "enum",
+            "required": true,
+            "constraint": "RECEIPT"
+          },
+          {
+            "entity": "E-023",
+            "name": "payload_json",
+            "type": "string",
+            "required": true,
+            "constraint": "小票内容快照"
+          },
+          {
+            "entity": "E-023",
+            "name": "print_count",
+            "type": "integer",
+            "required": true,
+            "constraint": "重打时递增"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "PENDING",
+            "to": "DONE",
+            "trigger": "打印成功",
+            "reversible": false
+          },
+          {
+            "from": "PENDING",
+            "to": "FAILED",
+            "trigger": "打印失败",
+            "reversible": true,
+            "note": "可重打"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "打印机不可用",
+            "handling": "任务标记 FAILED 并记录原因，订单仍为 SETTLED",
+            "code": "50006",
+            "user_message": "打印失败，可在订单详情中重打"
+          },
+          {
+            "case": "订单不是 SETTLED 状态",
+            "handling": "拒绝打印小票",
+            "code": "40919",
+            "user_message": "订单未结账，不可打印小票"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "重打是显式动作，print_count 递增，不做去重",
+          "on_failure": "打印失败不影响订单状态；任务置为 FAILED，可重打"
+        },
+        "acceptance": [
+          "小票包含门店名、桌号、订单号、菜品明细与数量、做法忌口备注",
+          "小票包含原价、优惠类型与金额、抹零、应收、实收与各支付方式金额",
+          "小票包含挂账金额（若有）与会员标识（若有）",
+          "小票不含会员储值余额",
+          "打印失败时订单仍为 SETTLED，可稍后重打",
+          "重打会递增 print_count 并在任务上留痕",
+          "未结账订单不可打印小票"
+        ]
+      }
+    },
+    {
+      "id": "F-061",
+      "module": "打印与外设",
+      "name": "扫码枪与钱箱",
+      "desc": "扫码枪作为键盘输入设备直接使用；钱箱在现金支付成功后弹开。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-026"
+      ],
+      "rules": [
+        "扫码枪按 USB HID 键盘模拟设备接入，前端直接读取输入，不需驱动对接",
+        "钱箱在现金支付成功后弹开",
+        "外设不可用时不得阻塞收银主流程"
+      ],
+      "depends_on": [
+        "F-012",
+        "F-031"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "web/src/components/ScannerInput.vue"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-026",
+            "name": "printer_name",
+            "type": "string",
+            "required": false,
+            "constraint": "钱箱挂载的打印机名"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "扫码枪输入的条码格式无法识别",
+            "handling": "忽略该次输入，不影响当前界面状态",
+            "code": "40001",
+            "user_message": "无法识别的条码"
+          },
+          {
+            "case": "钱箱弹开失败",
+            "handling": "提示收银员手动开箱，不回滚支付",
+            "code": "50006",
+            "user_message": "钱箱未能弹开，请手动开启"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "外设失败不回滚支付事务"
+        },
+        "acceptance": [
+          "扫码枪扫会员码可直接完成会员识别",
+          "扫码枪在结账界面的输入不会被误当作金额录入",
+          "现金支付成功后钱箱弹开",
+          "钱箱弹开失败时支付仍然成功，并提示手动开启",
+          "外设不可用时不阻塞收银主流程"
+        ]
+      }
+    },
+    {
+      "id": "F-062",
+      "module": "运行底座",
+      "name": "服务部署与配置",
+      "desc": "云端部署的服务进程、配置读取与健康检查。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-025"
+      ],
+      "rules": [
+        "配置文件缺失或格式错误时使用内置默认值启动并输出警告，不得崩溃",
+        "服务必须提供健康检查接口供负载均衡与监控使用"
+      ],
+      "depends_on": [],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/health"
+        },
+        {
+          "kind": "component",
+          "ref": "server/config.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "仅可读取配置与健康状态"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-025",
+            "name": "key",
+            "type": "string",
+            "required": true,
+            "constraint": "配置键，如 debt.limit_fen"
+          },
+          {
+            "entity": "E-025",
+            "name": "value",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "配置文件缺失或格式错误",
+            "handling": "使用内置默认值启动并输出警告",
+            "code": "50004",
+            "user_message": "配置读取失败，已使用默认值"
+          },
+          {
+            "case": "数据库连接失败",
+            "handling": "启动失败并输出明确错误",
+            "code": "50005",
+            "user_message": "数据库连接失败"
+          },
+          {
+            "case": "健康检查时数据库不可达",
+            "handling": "返回 503",
+            "code": "50005",
+            "user_message": "服务不可用"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "启动阶段失败以非零退出码结束；运行期健康检查失败不影响已有数据"
+        },
+        "acceptance": [
+          "服务可正常启动并监听配置端口",
+          "配置文件缺失时以默认值启动并输出警告，不崩溃",
+          "健康检查接口在数据库可达时返回 200",
+          "数据库不可达时健康检查返回 503",
+          "启动失败时进程以非零退出码结束并输出中文错误提示",
+          "系统配置项可在运行期读取，挂账上限等参数可调整"
+        ]
+      }
+    },
+    {
+      "id": "F-063",
+      "module": "运行底座",
+      "name": "数据备份与恢复",
+      "desc": "数据库定时备份与手工备份；恢复仅在服务停止时通过脚本执行。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-025"
+      ],
+      "rules": [
+        "备份每日自动执行一次，保留 30 天",
+        "恢复必然要求服务停止，因此只提供脚本，不提供 HTTP 接口",
+        "备份失败时不留下不完整的备份产物"
+      ],
+      "depends_on": [
+        "F-062"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/admin/backup"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/restore.sh"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-025",
+            "name": "key",
+            "type": "string",
+            "required": true,
+            "constraint": "backup.retention_days 等配置项"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "备份目录不可写或磁盘空间不足",
+            "handling": "失败并返回明确错误，不产生不完整的备份",
+            "code": "50008",
+            "user_message": "备份失败"
+          },
+          {
+            "case": "服务运行中执行恢复脚本",
+            "handling": "脚本拒绝执行，提示需先停止服务，退出码 1",
+            "code": "50009",
+            "user_message": "请先停止服务再恢复数据"
+          },
+          {
+            "case": "调用方非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "重复备份产生独立的时间戳目录，互不覆盖",
+          "on_failure": "备份失败时清理不完整的产物"
+        },
+        "acceptance": [
+          "备份产物包含完整数据库，备份期间服务可继续正常读写",
+          "备份失败时不留下不完整的备份目录",
+          "定时备份每日执行一次，超过保留天数的旧备份被清理",
+          "恢复脚本在服务运行中拒绝执行",
+          "恢复后订单、支付、储值、挂账、积分五类数据均完整且与备份时一致",
+          "系统不存在任何用于恢复数据的 HTTP 接口"
+        ]
+      }
+    },
+    {
+      "id": "F-064",
+      "module": "运行底座",
+      "name": "断网检测与降级",
+      "desc": "收银端检测到与服务器断连时立即提示并禁止开台与结账，不做离线收银。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-026"
+      ],
+      "rules": [
+        "一期不做离线收银，断网即停止收银",
+        "断网时必须显式提示，不得静默失败",
+        "恢复连接后自动解除限制"
+      ],
+      "depends_on": [
+        "F-012",
+        "F-020"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "web/src/composables/useConnectivity.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "全角色适用，属前端通用能力"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true
+          },
+          {
+            "role": "WAITER",
+            "allowed": true
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-026",
+            "name": "last_heartbeat_at",
+            "type": "datetime",
+            "required": false,
+            "constraint": "最近一次成功通信时间"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（在线）",
+            "to": "（断网）",
+            "trigger": "连续 3 次心跳失败",
+            "reversible": true,
+            "note": "恢复连接后自动回到在线"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "心跳连续 3 次失败",
+            "handling": "界面顶部显示红色断网横幅，禁用开台、下单、结账按钮",
+            "code": "50010",
+            "user_message": "网络已断开，暂时无法收银，请检查网络"
+          },
+          {
+            "case": "断网期间用户尝试操作",
+            "handling": "按钮置灰不可点击，不发起请求",
+            "code": "50010",
+            "user_message": "网络已断开"
+          },
+          {
+            "case": "恢复连接",
+            "handling": "自动解除限制并重新校验菜单版本",
+            "code": "40001",
+            "user_message": "网络已恢复"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "前端状态，不涉及服务端数据"
+        },
+        "acceptance": [
+          "心跳连续 3 次失败后界面显示断网提示",
+          "断网期间开台、下单、结账按钮不可点击",
+          "断网期间不发起任何写请求",
+          "恢复连接后自动解除限制并重新拉取菜单",
+          "断网提示为显式横幅，不会静默失败",
+          "已结账的订单数据不因断网丢失"
+        ]
+      }
+    }
+  ]
+}

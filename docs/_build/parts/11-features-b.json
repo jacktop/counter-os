@@ -1,0 +1,2188 @@
+{
+  "features": [
+    {
+      "id": "F-021",
+      "module": "点餐与订单",
+      "name": "开台",
+      "desc": "收银员在已带位的桌台上创建订单，进入点餐状态。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）客人到店，服务员带位，收银员开台点餐。",
+      "entities": [
+        "E-008",
+        "E-003",
+        "E-020",
+        "E-001"
+      ],
+      "rules": [
+        "仅 SEATED 状态的桌台可开台",
+        "开台必须发生在某个 OPEN 班次内",
+        "同一桌台同一时刻只能存在一张未结订单"
+      ],
+      "depends_on": [
+        "F-010",
+        "F-054"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "老板不在收银台操作"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false,
+            "note": "服务员只带位，不开台"
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "table_id",
+            "type": "integer",
+            "required": true,
+            "constraint": "指向 SEATED 状态的桌台"
+          },
+          {
+            "entity": "E-008",
+            "name": "guest_count",
+            "type": "integer",
+            "required": false,
+            "constraint": "默认取桌台带位登记的人数"
+          },
+          {
+            "entity": "E-008",
+            "name": "shift_id",
+            "type": "integer",
+            "required": true,
+            "constraint": "服务端按当前登录账号所在门店的 OPEN 班次自动填充，客户端不得指定"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "OPEN",
+            "trigger": "开台",
+            "reversible": false,
+            "note": "开台即 OPEN，金额字段初始为 0"
+          },
+          {
+            "from": "SEATED",
+            "to": "ORDERED",
+            "trigger": "开台成功",
+            "reversible": false,
+            "note": "桌台状态同步流转"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "桌台不是 SEATED 状态",
+            "handling": "拒绝",
+            "code": "40913",
+            "user_message": "该桌台尚未带位或已有订单"
+          },
+          {
+            "case": "该桌台已存在未结订单",
+            "handling": "拒绝",
+            "code": "40914",
+            "user_message": "该桌台已有未结订单"
+          },
+          {
+            "case": "本门店当前没有 OPEN 班次",
+            "handling": "拒绝",
+            "code": "40915",
+            "user_message": "请先开班"
+          },
+          {
+            "case": "桌台不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "调用方为 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "dining_tables.status",
+            "dining_tables.current_order_id",
+            "orders.order_no"
+          ],
+          "transaction_boundary": "单个事务内：校验班次 → 条件更新桌台状态（WHERE status='SEATED' AND current_order_id IS NULL）→ 插入 orders → 回写桌台 current_order_id → 写操作日志",
+          "lock_scope": "按 table_id 行级，由条件 UPDATE 承担；order_no 生成依赖 UNIQUE 约束兜底，冲突时重试最多 3 次",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 orders.idempotency_key",
+          "on_failure": "整体回滚，桌台状态与订单均不变"
+        },
+        "acceptance": [
+          "开台成功后生成订单，状态为 OPEN，金额字段均为 0",
+          "桌台状态由 SEATED 变为 ORDERED，看板上显示订单号",
+          "两台收银机同时对同一桌台开台，只能成功一笔，另一笔返回 40913 或 40914",
+          "本门店无 OPEN 班次时开台被拒绝",
+          "WAITER 调用开台接口返回 40301",
+          "order_no 按 ORD-YYYYMMDD-NNNN 生成且同门店内不重复",
+          "重复 Idempotency-Key 返回首次创建的订单，不重复建单"
+        ]
+      }
+    },
+    {
+      "id": "F-022",
+      "module": "点餐与订单",
+      "name": "点餐下单",
+      "desc": "向订单添加菜品行，可备注做法与忌口。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）收银员开台点餐，菜可以备注做法和忌口。",
+      "entities": [
+        "E-009",
+        "E-008",
+        "E-005",
+        "E-007",
+        "E-006"
+      ],
+      "rules": [
+        "只能点本门店已上架、未估清、未过期的菜品",
+        "下单时固化菜名与单价快照，后续改价不影响已有订单",
+        "订单为 OPEN 状态时才可下单"
+      ],
+      "depends_on": [
+        "F-021",
+        "F-014",
+        "F-016",
+        "F-020"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/lines"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-009",
+            "name": "item_id",
+            "type": "integer",
+            "required": true
+          },
+          {
+            "entity": "E-009",
+            "name": "quantity",
+            "type": "integer",
+            "required": true,
+            "constraint": "≥1，单次上限 99"
+          },
+          {
+            "entity": "E-009",
+            "name": "cooking_note",
+            "type": "string",
+            "required": false,
+            "constraint": "0-100 位，做法备注"
+          },
+          {
+            "entity": "E-009",
+            "name": "avoid_note",
+            "type": "string",
+            "required": false,
+            "constraint": "0-100 位，忌口备注"
+          },
+          {
+            "entity": "E-009",
+            "name": "unit_price_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "服务端从菜品档案读取写入快照，客户端不得传入"
+          },
+          {
+            "entity": "E-009",
+            "name": "line_amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "= unit_price_fen × quantity，服务端计算"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "ACTIVE",
+            "trigger": "下单",
+            "reversible": true,
+            "note": "可通过退菜转为 RETURNED"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "菜品在本门店未上架",
+            "handling": "拒绝",
+            "code": "40916",
+            "user_message": "该菜品在本店未上架"
+          },
+          {
+            "case": "菜品已估清",
+            "handling": "拒绝",
+            "code": "40917",
+            "user_message": "该菜品已估清"
+          },
+          {
+            "case": "菜品已过时效有效期或已归档",
+            "handling": "拒绝",
+            "code": "40918",
+            "user_message": "该菜品已下架"
+          },
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账或已作废，不可下单"
+          },
+          {
+            "case": "quantity < 1 或 > 99",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "数量需在 1-99 之间"
+          },
+          {
+            "case": "备注超过 100 位",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "备注不能超过 100 字"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.gross_fen",
+            "store_items.sold_out"
+          ],
+          "transaction_boundary": "单个事务内：校验订单状态 → 校验菜品可见性 → 插入 order_lines → 重算并更新 orders.gross_fen → 写操作日志",
+          "lock_scope": "按 order_id 行级；金额用原子累加而非读改写，避免并发下单丢失金额",
+          "idempotent": false,
+          "on_failure": "整体回滚，订单金额与订单行均不变"
+        },
+        "acceptance": [
+          "下单成功后订单行出现在订单详情中，金额为单价乘数量",
+          "订单原价合计等于全部 ACTIVE 订单行的 line_amount_fen 之和",
+          "已估清菜品下单被拒绝且返回 40917",
+          "未上架菜品下单被拒绝且返回 40916",
+          "订单行固化了下单时的菜名与单价，后续菜品改价不影响该订单",
+          "做法与忌口备注完整保存并在订单详情与后厨单中显示",
+          "已结账订单下单被拒绝"
+        ]
+      }
+    },
+    {
+      "id": "F-023",
+      "module": "点餐与订单",
+      "name": "加菜",
+      "desc": "订单未结账时继续添加菜品行。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）中途要能加菜、退菜。",
+      "entities": [
+        "E-009",
+        "E-008"
+      ],
+      "rules": [
+        "加菜与首次下单走同一套校验规则，不做特殊处理",
+        "加菜后订单金额实时重算",
+        "加菜产生的订单行需单独打印后厨出品单"
+      ],
+      "depends_on": [
+        "F-022"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/lines"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-009",
+            "name": "item_id",
+            "type": "integer",
+            "required": true
+          },
+          {
+            "entity": "E-009",
+            "name": "quantity",
+            "type": "integer",
+            "required": true,
+            "constraint": "≥1，单次上限 99"
+          },
+          {
+            "entity": "E-009",
+            "name": "cooking_note",
+            "type": "string",
+            "required": false
+          },
+          {
+            "entity": "E-009",
+            "name": "avoid_note",
+            "type": "string",
+            "required": false
+          },
+          {
+            "entity": "E-009",
+            "name": "kitchen_printed",
+            "type": "boolean",
+            "required": true,
+            "constraint": "加菜产生的新行初始为 false，需单独打印后厨单"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账，不可加菜"
+          },
+          {
+            "case": "菜品已估清或未上架",
+            "handling": "拒绝，规则同 F-022",
+            "code": "40917",
+            "user_message": "该菜品已估清"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.gross_fen"
+          ],
+          "transaction_boundary": "与 F-022 同一事务边界：插入 order_lines → 原子累加 orders.gross_fen → 写操作日志",
+          "lock_scope": "按 order_id 行级",
+          "idempotent": false,
+          "on_failure": "整体回滚，订单金额不变"
+        },
+        "acceptance": [
+          "加菜后订单行增加，订单原价合计同步增加",
+          "加菜与首次下单适用完全相同的菜品可见性校验",
+          "加菜产生的新订单行 kitchen_printed 为 false，会被后厨单打印任务选中",
+          "此前已打印过的那部分订单行不会被重复打印",
+          "已结账订单加菜被拒绝"
+        ]
+      }
+    },
+    {
+      "id": "F-024",
+      "module": "点餐与订单",
+      "name": "退菜",
+      "desc": "订单未结账时减少或取消已点菜品行。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）中途要能加菜、退菜。",
+      "entities": [
+        "E-009",
+        "E-008"
+      ],
+      "rules": [
+        "退菜只对未结账订单开放，已结账订单走退单审批",
+        "订单行不物理删除，标记 RETURNED 并记录退回数量",
+        "整行退完时状态转为 RETURNED，部分退时保持 ACTIVE 并累加 returned_quantity"
+      ],
+      "depends_on": [
+        "F-022"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/lines/{line_id}/return"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-009",
+            "name": "returned_quantity",
+            "type": "integer",
+            "required": true,
+            "constraint": "本次退回数量，≥1 且 ≤ quantity - 已退数量"
+          },
+          {
+            "entity": "E-009",
+            "name": "returned_reason",
+            "type": "string",
+            "required": true,
+            "constraint": "1-100 位"
+          },
+          {
+            "entity": "E-009",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "全部退完时为 RETURNED，否则保持 ACTIVE"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "ACTIVE",
+            "to": "ACTIVE",
+            "trigger": "部分退菜",
+            "reversible": false,
+            "note": "累加 returned_quantity，行金额按剩余数量重算"
+          },
+          {
+            "from": "ACTIVE",
+            "to": "RETURNED",
+            "trigger": "整行退完",
+            "reversible": false,
+            "note": "订单行保留不删除，不计入订单金额"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账，退菜需走退单审批"
+          },
+          {
+            "case": "退回数量超过可退数量",
+            "handling": "拒绝",
+            "code": "40920",
+            "user_message": "退回数量超过已点数量"
+          },
+          {
+            "case": "订单行已整行退完",
+            "handling": "拒绝",
+            "code": "40921",
+            "user_message": "该菜品已全部退回"
+          },
+          {
+            "case": "未填退回原因",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "请填写退菜原因"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "order_lines.returned_quantity",
+            "orders.gross_fen"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单行 → 校验可退数量 → 累加 returned_quantity 并更新状态 → 原子扣减 orders.gross_fen → 写操作日志",
+          "lock_scope": "按 line_id 行级锁定（SELECT ... FOR UPDATE 或等价机制），防止并发退菜超退",
+          "idempotent": false,
+          "on_failure": "整体回滚，订单行与订单金额均不变"
+        },
+        "acceptance": [
+          "退菜后订单原价合计减少对应金额",
+          "两个收银员同时退同一订单行的 2 份中的各 1 份，最终 returned_quantity 为 2 且不超退",
+          "整行退完后该订单行状态为 RETURNED，不计入订单金额",
+          "订单行记录退回数量、原因、操作人与时间",
+          "已结账订单退菜被拒绝并提示走退单审批",
+          "退回数量为 0 或负数时被拒绝"
+        ]
+      }
+    },
+    {
+      "id": "F-025",
+      "module": "点餐与订单",
+      "name": "订单查询与详情",
+      "desc": "查询本门店订单列表与单张订单的完整详情。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）收银员开台点餐，菜可以备注做法和忌口。",
+      "entities": [
+        "E-008",
+        "E-009",
+        "E-010"
+      ],
+      "rules": [
+        "列表默认按 created_at 倒序"
+      ],
+      "depends_on": [
+        "F-022"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/orders"
+        },
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/orders/{id}"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可查任意门店"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": true,
+            "note": "仅本门店，且不返回金额字段"
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "status",
+            "type": "enum",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          },
+          {
+            "entity": "E-008",
+            "name": "order_no",
+            "type": "string",
+            "required": false,
+            "constraint": "筛选条件，可空，模糊匹配"
+          },
+          {
+            "entity": "E-008",
+            "name": "date_range",
+            "type": "string",
+            "required": false,
+            "constraint": "筛选条件，可空，按 created_at 过滤"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "分页参数非法",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "参数校验失败"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "订单不存在",
+            "handling": "拒绝",
+            "code": "40401",
+            "user_message": "订单不存在"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "分页 total 与符合筛选条件的实际条数一致",
+          "默认按 created_at 倒序排列",
+          "订单详情包含全部订单行（含 RETURNED 状态）与其做法忌口备注",
+          "订单详情包含金额构成：原价、优惠类型与金额、抹零、应收、已收、挂账",
+          "已作废订单可被查询到并明确标识状态",
+          "WAITER 查到的订单详情不含任何金额字段",
+          "MANAGER 查询其他门店订单返回 40301"
+        ]
+      }
+    },
+    {
+      "id": "F-026",
+      "module": "点餐与订单",
+      "name": "后厨出品单打印",
+      "desc": "打印尚未打印过的订单行到后厨，含做法与忌口备注。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）收银员开台点餐，菜可以备注做法和忌口。",
+      "entities": [
+        "E-023",
+        "E-009",
+        "E-008"
+      ],
+      "rules": [
+        "只打印 kitchen_printed 为 false 的订单行",
+        "打印成功后这些行被标记为已打印，不会被重复打印",
+        "打印失败不影响下单事务本身"
+      ],
+      "depends_on": [
+        "F-022"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/print-kitchen"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-023",
+            "name": "job_type",
+            "type": "enum",
+            "required": true,
+            "constraint": "固定为 KITCHEN"
+          },
+          {
+            "entity": "E-023",
+            "name": "payload_json",
+            "type": "string",
+            "required": true,
+            "constraint": "含桌号、订单号、菜品、数量、做法、忌口"
+          },
+          {
+            "entity": "E-009",
+            "name": "kitchen_printed",
+            "type": "boolean",
+            "required": true,
+            "constraint": "打印成功后置为 true"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "PENDING",
+            "to": "DONE",
+            "trigger": "打印成功",
+            "reversible": false,
+            "note": "订单行同步标记为已打印"
+          },
+          {
+            "from": "PENDING",
+            "to": "FAILED",
+            "trigger": "打印失败",
+            "reversible": true,
+            "note": "可重打；订单行保持未打印"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "打印机不可用或打印失败",
+            "handling": "任务标记 FAILED 并记录原因，订单行保持未打印，可重打",
+            "code": "50006",
+            "user_message": "打印失败，请检查打印机后重打"
+          },
+          {
+            "case": "没有待打印的订单行",
+            "handling": "返回空任务，不报错",
+            "code": "40001",
+            "user_message": "没有需要打印的菜品"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "order_lines.kitchen_printed"
+          ],
+          "transaction_boundary": "单个事务内：查询未打印订单行 → 插入 print_jobs → 标记订单行为已打印 → 写操作日志",
+          "lock_scope": "按 order_id 行级；并发触发打印时靠 kitchen_printed 标记保证同一行不被两个任务同时选中",
+          "idempotent": true,
+          "idempotency_key": "同一批未打印行重复触发不会产生重复任务",
+          "on_failure": "打印动作在事务外执行；打印失败时回滚订单行的已打印标记，任务置为 FAILED"
+        },
+        "acceptance": [
+          "后厨单包含桌号、订单号、菜品名、数量、做法备注、忌口备注",
+          "同一订单行不会被打印两次",
+          "加菜后只打印新增的订单行，已打印的行不重复出现",
+          "打印失败时任务状态为 FAILED 且订单行保持未打印",
+          "打印失败可重打成功",
+          "打印动作不阻塞下单事务"
+        ]
+      }
+    },
+    {
+      "id": "F-027",
+      "module": "点餐与订单",
+      "name": "订单行出品状态标记",
+      "desc": "标记订单行为已出品，供后厨与前厅核对。一期不做 KDS，仅保留状态位。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）收银员开台点餐，菜可以备注做法和忌口。",
+      "entities": [
+        "E-009"
+      ],
+      "rules": [
+        "一期不做厨房显示系统，仅保留状态位以便后续扩展"
+      ],
+      "depends_on": [
+        "F-022"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/lines/{line_id}/served"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": true,
+            "note": "仅本门店"
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-009",
+            "name": "kitchen_printed",
+            "type": "boolean",
+            "required": true,
+            "constraint": "已打印后厨单的行才可标记出品"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（未出品）",
+            "to": "（已出品）",
+            "trigger": "标记出品",
+            "reversible": false,
+            "note": "一期单向，不支持撤销"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "订单行尚未打印后厨单",
+            "handling": "拒绝",
+            "code": "40922",
+            "user_message": "该菜品尚未下单到后厨"
+          },
+          {
+            "case": "订单行已退回",
+            "handling": "拒绝",
+            "code": "40921",
+            "user_message": "该菜品已退回"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "重复标记返回 200 且不重复写日志",
+          "on_failure": "无副作用"
+        },
+        "acceptance": [
+          "标记出品后订单行在订单详情中显示为已出品",
+          "未打印后厨单的订单行无法标记出品",
+          "重复标记同一订单行不报错",
+          "该状态不影响订单金额与结账"
+        ]
+      }
+    },
+    {
+      "id": "F-028",
+      "module": "结账与支付",
+      "name": "折扣计算与互斥择优",
+      "desc": "结账时计算会员折扣与满减两个候选优惠，两者严格互斥，取减免金额更大的一个。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）折扣：会员折扣、满减、整单抹零，不能叠加，怎么算要讲清楚。",
+      "entities": [
+        "E-008",
+        "E-012",
+        "E-018"
+      ],
+      "rules": [
+        "候选优惠只有两个：会员折扣与满减。两者都以订单原价合计为基数各自独立计算减免额",
+        "最终只采用减免金额更大的那一个，另一项完全不生效",
+        "减免额相同时取会员折扣（对会员有利且确定性强）",
+        "未绑定会员时不存在会员折扣候选；无生效满减规则或未达门槛时不存在满减候选",
+        "两个候选都不存在时 discount_type 为 NONE",
+        "抹零不参与本项择优，由 F-029 单独处理",
+        "全部金额以整数分运算，全程不得出现浮点"
+      ],
+      "depends_on": [
+        "F-023",
+        "F-038",
+        "F-039",
+        "F-040"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/services/discount.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "由结账流程调用，非独立接口"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "gross_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "计算基数，整数分"
+          },
+          {
+            "entity": "E-012",
+            "name": "discount_rate_bp",
+            "type": "integer",
+            "required": false,
+            "constraint": "会员等级折扣率，基点 1000-10000"
+          },
+          {
+            "entity": "E-018",
+            "name": "threshold_fen",
+            "type": "money",
+            "required": false,
+            "constraint": "满减门槛，整数分"
+          },
+          {
+            "entity": "E-018",
+            "name": "reduce_fen",
+            "type": "money",
+            "required": false,
+            "constraint": "满减减免额，整数分"
+          },
+          {
+            "entity": "E-008",
+            "name": "discount_type",
+            "type": "enum",
+            "required": true,
+            "constraint": "NONE / MEMBER / FULL_REDUCTION"
+          },
+          {
+            "entity": "E-008",
+            "name": "discount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "被选中那一项的减免额，整数分，≥0"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "订单原价合计为 0（全部菜品已退）",
+            "handling": "不计算折扣，discount_type 为 NONE，discount_fen 为 0",
+            "code": "40001",
+            "user_message": "订单无可结金额"
+          },
+          {
+            "case": "会员等级折扣率为 10000（无折扣）",
+            "handling": "视为不存在会员折扣候选，不参与择优",
+            "code": "40001",
+            "user_message": "该会员等级无折扣"
+          },
+          {
+            "case": "满减规则 reduce_fen 大于等于 threshold_fen",
+            "handling": "规则本身在 F-029 维护时被拒绝，此处不会命中",
+            "code": "40001",
+            "user_message": "满减规则配置异常"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "纯计算函数，相同输入必得相同输出",
+          "on_failure": "计算失败时结账整体失败，订单金额不落库"
+        },
+        "acceptance": [
+          "原价 100 元、会员 95 折、满 100 减 10 时：会员减免 5 元、满减减免 10 元，采纳满减，discount_type 为 FULL_REDUCTION，discount_fen 为 1000",
+          "原价 200 元、会员 88 折、满 100 减 10 时：会员减免 24 元、满减减免 10 元，采纳会员折扣，discount_type 为 MEMBER，discount_fen 为 2400",
+          "原价 100 元、会员 9 折、满 100 减 10 时：两者减免均为 10 元，采纳会员折扣，discount_type 为 MEMBER",
+          "原价 80 元、会员 95 折、满 100 减 10 时：满减未达门槛，采纳会员折扣，discount_fen 为 400",
+          "未绑定会员且未达满减门槛时，discount_type 为 NONE 且 discount_fen 为 0",
+          "会员折扣与满减从不同时生效，discount_fen 恒等于被选中那一项的减免额",
+          "订单上记录了 discount_type，事后可判读当时采纳了哪一项",
+          "全部计算使用整数分，任意输入下结果不出现小数",
+          "抹零不参与本项择优，discount_fen 不含抹零金额"
+        ]
+      }
+    },
+    {
+      "id": "F-029",
+      "module": "结账与支付",
+      "name": "整单抹零",
+      "desc": "收银员手动触发，把应收金额抹到元。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）折扣：会员折扣、满减、整单抹零，不能叠加，怎么算要讲清楚。",
+      "entities": [
+        "E-008"
+      ],
+      "rules": [
+        "抹零由收银员手动触发，系统不自动执行",
+        "抹零只抹掉不足一元的零头，抹零金额恒在 0-99 分之间",
+        "抹零在折扣择优之后执行，基数为「原价 - 折扣减免」",
+        "抹零不参与折扣互斥择优",
+        "抹零金额记录在订单上，可追溯"
+      ],
+      "depends_on": [
+        "F-028"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/services/rounding.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "rounding_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "0-99，整数分"
+          },
+          {
+            "entity": "E-008",
+            "name": "receivable_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "= gross_fen - discount_fen - rounding_fen"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "应收金额本身为整元",
+            "handling": "抹零金额为 0，rounding_fen 记 0，不报错",
+            "code": "40001",
+            "user_message": "无需抹零"
+          },
+          {
+            "case": "应收金额为 0",
+            "handling": "rounding_fen 为 0",
+            "code": "40001",
+            "user_message": "订单无可结金额"
+          },
+          {
+            "case": "调用方为 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "对同一应收金额重复抹零结果一致，不叠加抹零",
+          "on_failure": "计算失败时结账整体失败"
+        },
+        "acceptance": [
+          "应收 88.60 元时触发抹零，rounding_fen 为 60，receivable_fen 变为 8800",
+          "应收 88.00 元时触发抹零，rounding_fen 为 0，receivable_fen 保持 8800",
+          "抹零金额恒在 0 到 99 分之间，不会出现 100 分及以上",
+          "不触发抹零时 rounding_fen 为 0，应收等于原价减折扣",
+          "重复触发抹零不叠加，金额不会二次减少",
+          "抹零金额记录在订单上并可在订单详情与报表中查到",
+          "抹零不影响 discount_type 与 discount_fen"
+        ]
+      }
+    },
+    {
+      "id": "F-030",
+      "module": "结账与支付",
+      "name": "满减规则维护",
+      "desc": "维护整单满减规则。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）折扣：会员折扣、满减、整单抹零，不能叠加，怎么算要讲清楚。",
+      "entities": [
+        "E-018"
+      ],
+      "rules": [
+        "同一时刻可以有多个 ACTIVE 规则，结账时取门槛已达成的最高门槛那条",
+        "减免金额必须小于门槛金额",
+        "规则归档后不影响已结账订单"
+      ],
+      "depends_on": [
+        "F-001"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/discount-rules"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/discount-rules"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/discount-rules/{id}/archive"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false,
+            "note": "满减规则由老板统一维护"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-018",
+            "name": "name",
+            "type": "string",
+            "required": true,
+            "constraint": "1-50 位"
+          },
+          {
+            "entity": "E-018",
+            "name": "threshold_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，>0"
+          },
+          {
+            "entity": "E-018",
+            "name": "reduce_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，>0 且 < threshold_fen"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "ACTIVE",
+            "to": "ARCHIVED",
+            "trigger": "归档",
+            "reversible": false,
+            "note": "归档后不参与新订单的折扣计算"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "reduce_fen ≥ threshold_fen",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "减免金额必须小于门槛金额"
+          },
+          {
+            "case": "threshold_fen 或 reduce_fen ≤ 0",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "金额必须大于 0"
+          },
+          {
+            "case": "调用方非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": false,
+          "on_failure": "整体回滚"
+        },
+        "acceptance": [
+          "新建规则后，结账时达到门槛即被纳入候选",
+          "同时存在满 100 减 10 与满 200 减 25 时，原价 250 元采用满 200 减 25",
+          "reduce_fen 大于等于 threshold_fen 的规则创建被拒绝",
+          "归档规则不参与新订单折扣计算",
+          "规则变更不影响已结账订单的 discount_fen",
+          "规则维护操作产生操作日志"
+        ]
+      }
+    },
+    {
+      "id": "F-031",
+      "module": "结账与支付",
+      "name": "现金支付与找零",
+      "desc": "以现金支付订单应收金额，自动计算找零。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）结账支持现金、微信、支付宝，可以组合支付。",
+      "entities": [
+        "E-010",
+        "E-008",
+        "E-020"
+      ],
+      "rules": [
+        "实收现金不得小于本笔现金支付金额",
+        "找零金额等于实收减去本笔现金支付金额",
+        "找零不产生新的支付记录"
+      ],
+      "depends_on": [
+        "F-028"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/payments"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "CASH"
+          },
+          {
+            "entity": "E-010",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "本笔现金支付金额，整数分，>0"
+          },
+          {
+            "entity": "E-010",
+            "name": "tendered_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "实收现金，整数分，≥ amount_fen"
+          },
+          {
+            "entity": "E-010",
+            "name": "change_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "= tendered_fen - amount_fen，服务端计算"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "SUCCESS",
+            "trigger": "支付登记",
+            "reversible": true,
+            "note": "仅能通过退单审批冲正，不存在收银员自行撤销"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "实收现金小于本笔支付金额",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "实收金额不足"
+          },
+          {
+            "case": "本笔金额超过订单剩余应收",
+            "handling": "拒绝",
+            "code": "40923",
+            "user_message": "支付金额超过应收"
+          },
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.paid_fen",
+            "payments.idempotency_key"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 校验剩余应收 → 插入 payments → 原子累加 orders.paid_fen → 写操作日志",
+          "lock_scope": "按 order_id 行级锁定；paid_fen 用原子累加，防止两台收银机同时收款造成金额错乱",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 payments.idempotency_key",
+          "on_failure": "整体回滚，支付记录不产生，订单已收金额不变"
+        },
+        "acceptance": [
+          "应收 88 元、实收 100 元时，支付记录 amount_fen 为 8800，change_fen 为 1200",
+          "实收小于应收时支付被拒绝",
+          "支付金额超过订单剩余应收时被拒绝",
+          "两台收银机对同一订单同时收款，paid_fen 不会超过 receivable_fen",
+          "重复 Idempotency-Key 返回首次支付结果，不重复累加已收金额",
+          "找零金额不产生独立的支付记录"
+        ]
+      }
+    },
+    {
+      "id": "F-032",
+      "module": "结账与支付",
+      "name": "扫码支付记账",
+      "desc": "以微信或支付宝支付。一期不接官方接口，由收银员确认收款后登记。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）结账支持现金、微信、支付宝，可以组合支付。",
+      "entities": [
+        "E-010",
+        "E-008",
+        "E-020"
+      ],
+      "rules": [
+        "一期为记账模式：收银员确认顾客已完成扫码付款后登记，系统不做支付结果回调",
+        "可登记商户单号作为对账凭证，登记为可选项",
+        "支付渠道适配层预留接口，二期接官方接口时替换实现"
+      ],
+      "depends_on": [
+        "F-028"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/payments"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "WECHAT / ALIPAY"
+          },
+          {
+            "entity": "E-010",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，>0"
+          },
+          {
+            "entity": "E-010",
+            "name": "channel_ref",
+            "type": "string",
+            "required": false,
+            "constraint": "0-64 位，商户单号，可空"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "SUCCESS",
+            "trigger": "收银员确认收款后登记",
+            "reversible": true,
+            "note": "仅能通过退单审批冲正"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "本笔金额超过订单剩余应收",
+            "handling": "拒绝",
+            "code": "40923",
+            "user_message": "支付金额超过应收"
+          },
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账"
+          },
+          {
+            "case": "channel_ref 超过 64 位",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "商户单号过长"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.paid_fen",
+            "payments.idempotency_key"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 校验剩余应收 → 插入 payments → 原子累加 orders.paid_fen → 写操作日志",
+          "lock_scope": "按 order_id 行级锁定；paid_fen 原子累加",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 payments.idempotency_key",
+          "on_failure": "整体回滚"
+        },
+        "acceptance": [
+          "登记后订单已收金额增加，支付方式记录为 WECHAT 或 ALIPAY",
+          "商户单号可登记也可留空",
+          "支付金额超过剩余应收时被拒绝",
+          "重复 Idempotency-Key 返回首次支付结果",
+          "系统不发起任何对微信或支付宝的支付接口调用",
+          "二期接入官方接口时仅需替换支付渠道适配层实现，结账流程代码不变"
+        ]
+      }
+    },
+    {
+      "id": "F-033",
+      "module": "结账与支付",
+      "name": "储值支付",
+      "desc": "以会员储值余额支付。余额不足时拒绝并引导走挂账申请。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）会员要能积分和储值，储值余额不够时先记账，下次一起还。",
+      "entities": [
+        "E-010",
+        "E-013",
+        "E-014",
+        "E-011",
+        "E-008"
+      ],
+      "rules": [
+        "储值支付必须绑定会员，非会员订单不可使用储值",
+        "储值余额不得为负，扣减必须用条件更新",
+        "余额不足时拒绝本笔支付，不回显余额数值",
+        "余额不足时收银员可改用其他支付方式，或发起挂账申请"
+      ],
+      "depends_on": [
+        "F-028",
+        "F-039",
+        "F-041"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/payments"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "STORED"
+          },
+          {
+            "entity": "E-010",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，>0 且 ≤ 储值余额"
+          },
+          {
+            "entity": "E-014",
+            "name": "balance_after_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "变动后余额，≥0"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "SUCCESS",
+            "trigger": "储值扣减成功",
+            "reversible": true,
+            "note": "仅能通过退单审批冲正，冲正时余额退回"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "订单未绑定会员",
+            "handling": "拒绝",
+            "code": "40924",
+            "user_message": "储值支付需先绑定会员"
+          },
+          {
+            "case": "储值余额小于本笔支付金额",
+            "handling": "拒绝，提示余额不足但不回显具体余额数值",
+            "code": "40925",
+            "user_message": "储值余额不足"
+          },
+          {
+            "case": "会员已停用",
+            "handling": "拒绝",
+            "code": "40926",
+            "user_message": "该会员已停用"
+          },
+          {
+            "case": "本笔金额超过订单剩余应收",
+            "handling": "拒绝",
+            "code": "40923",
+            "user_message": "支付金额超过应收"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "stored_balance.balance_fen",
+            "orders.paid_fen"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 条件更新储值余额（WHERE balance_fen >= :amount）→ 插入 stored_ledger(OUT) → 插入 payments → 原子累加 orders.paid_fen → 写操作日志",
+          "lock_scope": "按 member_id 行级争抢，由条件 UPDATE 承担；影响行数为 0 即表示余额不足",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 payments.idempotency_key",
+          "on_failure": "整体回滚，储值余额、流水与支付记录均不变"
+        },
+        "acceptance": [
+          "储值支付成功后会员储值余额减少对应金额",
+          "储值流水新增一条 OUT 记录，balance_after_fen 与实际余额一致",
+          "余额不足时支付被拒绝，且响应中不包含当前余额数值",
+          "余额 100 元时两台收银机同时各扣 80 元，只能成功一笔，余额不会变成负数",
+          "未绑定会员的订单使用储值支付被拒绝",
+          "余额扣减使用条件更新，代码中不存在先查询后扣减的写法",
+          "重复 Idempotency-Key 返回首次支付结果，不重复扣减储值"
+        ]
+      }
+    },
+    {
+      "id": "F-034",
+      "module": "结账与支付",
+      "name": "组合支付",
+      "desc": "一张订单分多笔、多种方式支付，直到累计金额等于应收。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）结账支持现金、微信、支付宝，可以组合支付。",
+      "entities": [
+        "E-010",
+        "E-008"
+      ],
+      "rules": [
+        "一张订单可产生多笔支付记录，方式可任意组合",
+        "每笔支付金额不得超过订单剩余应收",
+        "累计支付金额等于应收时订单方可关闭",
+        "订单金额构成不因支付方式组合而改变"
+      ],
+      "depends_on": [
+        "F-031",
+        "F-032",
+        "F-033"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/orders/{id}/payments"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "只读"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "CASH / WECHAT / ALIPAY / STORED / DEBT"
+          },
+          {
+            "entity": "E-010",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true
+          },
+          {
+            "entity": "E-008",
+            "name": "paid_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "累计已收，等于各 SUCCESS 支付记录之和"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "累计支付金额超过应收",
+            "handling": "由单笔支付的剩余应收校验拦截，不会发生",
+            "code": "40923",
+            "user_message": "支付金额超过应收"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.paid_fen"
+          ],
+          "transaction_boundary": "组合支付由多笔独立事务完成，每笔事务内锁定订单并校验剩余应收",
+          "lock_scope": "按 order_id 行级；剩余应收取自 receivable_fen - paid_fen，在同一事务内读取",
+          "idempotent": true,
+          "idempotency_key": "每笔支付各自的 Idempotency-Key",
+          "on_failure": "单笔失败不影响已成功的其他笔；订单保持 OPEN 直到累计金额等于应收"
+        },
+        "acceptance": [
+          "应收 100 元可由现金 40 元加微信 60 元两笔完成",
+          "应收 100 元可由储值 30 元、现金 20 元、支付宝 50 元三笔完成",
+          "每笔支付金额不得超过订单剩余应收",
+          "累计支付金额等于应收时订单才允许关闭",
+          "订单详情列出全部支付记录及其方式与金额",
+          "orders.paid_fen 恒等于该订单全部 SUCCESS 支付记录的 amount_fen 之和"
+        ]
+      }
+    },
+    {
+      "id": "F-035",
+      "module": "结账与支付",
+      "name": "结账完成与订单关闭",
+      "desc": "累计支付金额等于应收后关闭订单，释放桌台，触发小票打印与积分累计。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-008",
+        "E-010",
+        "E-003",
+        "E-020",
+        "E-023"
+      ],
+      "rules": [
+        "只有 paid_fen 等于 receivable_fen 时才可关闭订单",
+        "关闭后订单不可再下单、加菜、退菜",
+        "关闭后桌台状态回到 FREE",
+        "关闭动作与桌台释放、积分累计、小票打印任务创建在同一事务内"
+      ],
+      "depends_on": [
+        "F-034",
+        "F-043"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/settle"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "OPEN → SETTLED"
+          },
+          {
+            "entity": "E-008",
+            "name": "settled_by",
+            "type": "integer",
+            "required": true
+          },
+          {
+            "entity": "E-008",
+            "name": "settled_at",
+            "type": "datetime",
+            "required": true
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "OPEN",
+            "to": "SETTLED",
+            "trigger": "结账完成",
+            "reversible": false,
+            "note": "只能通过退单审批转为 VOIDED，收银员不可自行撤销"
+          },
+          {
+            "from": "ORDERED",
+            "to": "FREE",
+            "trigger": "结账完成释放桌台",
+            "reversible": false,
+            "note": "桌台 current_order_id 置空"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "paid_fen 不等于 receivable_fen",
+            "handling": "拒绝结账，返回尚欠金额",
+            "code": "40927",
+            "user_message": "尚有未收金额"
+          },
+          {
+            "case": "订单已结账或已作废",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账"
+          },
+          {
+            "case": "订单存在未打印后厨单的订单行",
+            "handling": "允许结账，但在响应中提示存在未下发后厨的菜品",
+            "code": "40928",
+            "user_message": "有菜品尚未下发后厨"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.status",
+            "dining_tables.status",
+            "dining_tables.current_order_id"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 校验金额结平 → 更新 orders.status 为 SETTLED → 释放桌台 → 创建小票打印任务 → 累计积分（若有会员）→ 写操作日志",
+          "lock_scope": "按 order_id 与 table_id 行级锁定；订单状态更新用条件 UPDATE（WHERE status='OPEN'）防止重复结账",
+          "idempotent": true,
+          "idempotency_key": "重复结账请求命中条件 UPDATE 影响行数为 0，返回首次结账结果",
+          "on_failure": "整体回滚，订单保持 OPEN，桌台保持 ORDERED，不产生小票与积分"
+        },
+        "acceptance": [
+          "结账成功后订单状态为 SETTLED，桌台状态回到 FREE",
+          "金额未结平时结账被拒绝且返回尚欠金额",
+          "两个收银员同时点结账，订单只被关闭一次，不产生两份小票",
+          "结账成功后订单不可再下单、加菜、退菜",
+          "结账成功后会员积分按本单实收金额累计",
+          "结账成功后生成小票打印任务",
+          "小票打印失败不影响结账事务，订单仍为 SETTLED",
+          "结账操作产生一条操作日志"
+        ]
+      }
+    },
+    {
+      "id": "F-036",
+      "module": "结账与支付",
+      "name": "支付渠道适配层",
+      "desc": "支付方式的统一抽象层。一期全部实现为记账模式，二期接官方接口时仅替换实现。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）以后可能接外卖平台，这期先不做。",
+      "entities": [
+        "E-010"
+      ],
+      "rules": [
+        "结账流程只依赖适配层接口，不直接依赖任何具体支付渠道",
+        "一期不发起任何对微信、支付宝的支付接口调用",
+        "二期新增渠道不得修改结账流程代码"
+      ],
+      "depends_on": [
+        "F-031"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/services/payment-channels/index.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "内部组件，无对外接口"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "渠道标识"
+          },
+          {
+            "entity": "E-010",
+            "name": "channel_ref",
+            "type": "string",
+            "required": false,
+            "constraint": "渠道返回的凭证，一期为空"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "注册了未实现的渠道",
+            "handling": "进程启动时校验，注册表缺少任一 PayMethod 的实现即启动失败",
+            "code": "50007",
+            "user_message": "支付渠道未就绪"
+          },
+          {
+            "case": "渠道实现抛出异常",
+            "handling": "由结账事务捕获并整体回滚",
+            "code": "50001",
+            "user_message": "内部错误"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "渠道异常时结账事务整体回滚"
+        },
+        "acceptance": [
+          "五种支付方式各有独立实现且注册在同一入口",
+          "结账流程代码中不出现任何具体渠道的判断分支",
+          "一期全部实现为记账模式，不发起任何外部支付接口调用",
+          "新增一个模拟渠道实现时，结账流程代码无需修改即可跑通",
+          "进程启动时校验渠道注册表完整性，缺实现即启动失败"
+        ]
+      }
+    },
+    {
+      "id": "F-037",
+      "module": "结账与支付",
+      "name": "结账幂等与防重复提交",
+      "desc": "结账全链路的幂等保障，防止网络重试导致重复收款或重复扣储值。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）系统一定要稳，结账要快，不能让客人排队等。",
+      "entities": [
+        "E-010",
+        "E-008",
+        "E-013"
+      ],
+      "rules": [
+        "所有写操作接口必须支持 Idempotency-Key 请求头",
+        "重复 key 命中时返回首次结果，不重复产生副作用",
+        "key 作用域为全局，不区分用户"
+      ],
+      "depends_on": [
+        "F-034",
+        "F-035"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/middleware/idempotency.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "横切中间件"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-010",
+            "name": "idempotency_key",
+            "type": "string",
+            "required": false,
+            "constraint": "UNIQUE，重复即命中缓存"
+          },
+          {
+            "entity": "E-008",
+            "name": "idempotency_key",
+            "type": "string",
+            "required": false,
+            "constraint": "UNIQUE"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "同一 key 携带不同的请求体",
+            "handling": "拒绝",
+            "code": "40006",
+            "user_message": "幂等键已被不同请求占用"
+          },
+          {
+            "case": "未传 Idempotency-Key",
+            "handling": "不做去重，接口照常执行；前端必须传",
+            "code": "40001",
+            "user_message": "缺少幂等键"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "payments.idempotency_key",
+            "orders.idempotency_key"
+          ],
+          "transaction_boundary": "幂等键写入与业务写入在同一事务内，靠 UNIQUE 约束兜底",
+          "lock_scope": "幂等键全局唯一；并发同 key 请求靠 UNIQUE 约束拦截，后者返回首次结果",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头",
+          "on_failure": "业务事务回滚时幂等键一并回滚，允许客户端重试"
+        },
+        "acceptance": [
+          "同一 Idempotency-Key 重复提交支付，只产生一条支付记录",
+          "同一 Idempotency-Key 重复提交储值支付，只扣减一次余额",
+          "同一 Idempotency-Key 重复提交结账，订单只关闭一次",
+          "同一 key 携带不同请求体时被拒绝",
+          "未传幂等键时接口照常执行且不做去重",
+          "业务事务回滚后同一 key 可重新提交"
+        ]
+      }
+    }
+  ]
+}

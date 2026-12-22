@@ -1,0 +1,395 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.counter-os/prd-source.schema.json",
+  "title": "CounterOS PRD 事实源",
+  "description": "唯一事实源。模型只提交增量提案，所有编号与状态由确定性合并器写入。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["meta", "overview", "entities", "features", "open_questions"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "prd_version": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date" },
+
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project", "version", "updated_at", "next_feature_seq", "next_entity_seq", "ledger_watermark"],
+      "properties": {
+        "project": { "type": "string", "minLength": 1 },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "只追加的版本号，每次落库 +1，不回退"
+        },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "next_feature_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "下一个待分配的功能项序号。由合并器维护，模型禁止写入"
+        },
+        "next_entity_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "下一个待分配的实体序号。由合并器维护，模型禁止写入"
+        },
+        "ledger_watermark": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "已同步到第几条需求记录。人工恢复版本时必须对齐，防止异步任务反向覆盖"
+        }
+      }
+    },
+
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "background", "goal", "target_users", "roles", "flow_summary"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "domain": { "type": "string" },
+        "background": { "type": "string" },
+        "goal": { "type": "string" },
+        "target_users": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "roles": {
+          "type": "array",
+          "description": "角色权限矩阵：谁能做什么、不能做什么",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "can"],
+            "properties": {
+              "role": { "type": "string" },
+              "can": { "type": "array", "items": { "type": "string" } },
+              "cannot": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "flow_summary": { "type": "string", "description": "一句话业务流程描述" }
+      }
+    },
+
+    "entities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entity" }
+    },
+
+    "features": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/feature" }
+    },
+
+    "open_questions": {
+      "type": "array",
+      "description": "待确认事项。blocking=true 且 status=open 的条目会阻塞门禁 G1",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "question", "blocking", "status"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^Q-\\d{3,}$" },
+          "question": { "type": "string", "minLength": 1 },
+          "blocking": { "type": "boolean", "description": "是否阻塞交付。false 表示已给出可推翻的默认取值" },
+          "status": { "enum": ["open", "resolved", "dropped"] },
+          "related": { "type": "array", "items": { "$ref": "#/$defs/featureId" } },
+          "assumption": { "type": "string", "description": "blocking=false 时必填：当前采用的默认取值" },
+          "resolution": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "blocking": { "const": false }, "status": { "const": "open" } }, "required": ["blocking", "status"] },
+            "then": { "required": ["assumption"] }
+          }
+        ]
+      }
+    }
+  },
+
+  "$defs": {
+    "featureId": { "type": "string", "pattern": "^F-\\d{3,}$" },
+    "entityId": { "type": "string", "pattern": "^E-\\d{3,}$" },
+
+    "module": {
+      "enum": [
+        "账号与权限",
+        "门店与桌台",
+        "菜单管理",
+        "点餐与订单",
+        "结账与支付",
+        "会员与储值",
+        "退单与审批",
+        "交班与对账",
+        "报表",
+        "打印与外设",
+        "运行底座"
+      ],
+      "description": "单模块功能项超过 20 条时应拆分（软提醒，不阻断）"
+    },
+
+    "feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "module", "name", "desc", "status", "source"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/featureId",
+          "description": "合并器顺序分配，永不复用。模型只能引用，不能创造"
+        },
+        "module": { "$ref": "#/$defs/module" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "desc": { "type": "string", "minLength": 1 },
+        "rules": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "业务规则，如「储值扣减不得使余额为负」"
+        },
+
+        "status": {
+          "enum": ["active", "candidate", "tombstone"],
+          "description": "active 生效 / candidate 候选 / tombstone 已移除（编号永不复用）"
+        },
+        "source": {
+          "enum": ["对话", "现场调研", "附件台账", "改稿指令", "竞品参考", "设计稿派生"],
+          "description": "来源标记。设计稿派生与竞品参考不得自动晋升为 active"
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "用户原话依据。提议删除时必填，且须通过代码子串匹配核验"
+        },
+
+        "entities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/entityId" },
+          "description": "本功能项引用的实体"
+        },
+
+        "depends_on": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/featureId" },
+          "description": "前置功能。派生脚本据此校验切包拓扑无逆序"
+        },
+
+        "impl": {
+          "type": "array",
+          "description": "实现映射，用于查出「文档写了没实现」与「实现了没写文档」",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "ref"],
+            "properties": {
+              "kind": { "enum": ["api", "route", "page", "component", "script", "table"] },
+              "ref": { "type": "string", "minLength": 1 },
+              "note": { "type": "string" }
+            }
+          }
+        },
+
+        "detail": { "$ref": "#/$defs/detailPartial" },
+
+        "removed_reason": { "type": "string", "minLength": 1 },
+        "removed_at": { "type": "string", "format": "date-time" }
+      },
+
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "active" } }, "required": ["status"] },
+          "then": {
+            "required": ["detail", "evidence"],
+            "properties": { "detail": { "$ref": "#/$defs/detailComplete" } }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "tombstone" } }, "required": ["status"] },
+          "then": { "required": ["evidence", "removed_reason", "removed_at"] }
+        }
+      ]
+    },
+
+    "detailPartial": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "候选态允许只填部分维度",
+      "properties": {
+        "roles": { "$ref": "#/$defs/roles" },
+        "fields": { "$ref": "#/$defs/fields" },
+        "state_flow": { "$ref": "#/$defs/stateFlow" },
+        "exceptions": { "$ref": "#/$defs/exceptions" },
+        "concurrency": { "$ref": "#/$defs/concurrency" },
+        "acceptance": { "$ref": "#/$defs/acceptance" }
+      }
+    },
+
+    "detailComplete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roles", "fields", "state_flow", "exceptions", "concurrency", "acceptance"],
+      "properties": {
+        "roles": { "$ref": "#/$defs/roles" },
+        "fields": { "$ref": "#/$defs/fields" },
+        "state_flow": { "$ref": "#/$defs/stateFlow" },
+        "exceptions": { "$ref": "#/$defs/exceptions" },
+        "concurrency": { "$ref": "#/$defs/concurrency" },
+        "acceptance": { "$ref": "#/$defs/acceptance" }
+      }
+    },
+
+    "roles": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "allowed"],
+        "properties": {
+          "role": { "type": "string" },
+          "allowed": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entity", "name", "type"],
+        "properties": {
+          "entity": { "$ref": "#/$defs/entityId" },
+          "name": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "description": "如 string / integer / money / datetime / enum" },
+          "required": { "type": "boolean", "default": false },
+          "constraint": { "type": "string", "description": "如「金额，单位分，≥0」" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+
+    "stateFlow": {
+      "type": "array",
+      "description": "单据状态机。只读功能项填空数组",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to", "trigger", "reversible"],
+        "properties": {
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "trigger": { "type": "string" },
+          "reversible": { "type": "boolean", "description": "该流转是否可逆" },
+          "note": { "type": "string", "description": "补充说明，如「原单据保留不删除，追加反向流水」" }
+        }
+      }
+    },
+
+    "exceptions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["case", "handling"],
+        "properties": {
+          "case": { "type": "string", "description": "如「储值余额小于欲扣金额」" },
+          "handling": { "type": "string" },
+          "code": { "type": "string", "description": "错误码，与 03-implementation-spec.md §3.5 一致" },
+          "user_message": { "type": "string", "description": "面向用户的提示文案" }
+        }
+      }
+    },
+
+    "concurrency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["touches_critical", "idempotent", "on_failure"],
+      "description": "收银系统特有维度。涉及金额、余额、桌台状态、估清状态争抢的功能项必须写清事务边界与锁粒度",
+      "properties": {
+        "touches_critical": {
+          "type": "boolean",
+          "description": "是否读写关键争抢资源：金额、储值余额、挂账余额、积分、桌台状态、菜品估清状态"
+        },
+        "critical_resources": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "争抢的具体资源，如「members.stored_balance_fen」"
+        },
+        "transaction_boundary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "事务边界，如「单个 db.transaction() 内：校验余额 → 写支付记录 → 扣减储值 → 写流水 → 写日志」"
+        },
+        "lock_scope": { "type": "string", "description": "锁粒度，如「按 member_id 行级争抢，由条件 UPDATE 承担」" },
+        "idempotent": { "type": "boolean" },
+        "idempotency_key": { "type": "string", "description": "幂等键，如「Idempotency-Key 请求头，存入 payments.idempotency_key」" },
+        "on_failure": { "type": "string", "minLength": 1, "description": "失败后是否回滚、已打印小票如何处理" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "touches_critical": { "const": true } }, "required": ["touches_critical"] },
+          "then": { "required": ["transaction_boundary", "lock_scope", "critical_resources"] }
+        }
+      ]
+    },
+
+    "acceptance": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" },
+      "description": "可测判据。如「余额 100 元时两台收银机同时扣 80 元，只能成功一笔」"
+    },
+
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "status"],
+      "properties": {
+        "id": { "$ref": "#/$defs/entityId" },
+        "name": { "type": "string", "minLength": 1 },
+        "table": { "type": "string", "description": "对应数据库表名，与 03-implementation-spec.md §2.1 一致" },
+        "kind": {
+          "enum": ["主数据", "单据", "记录", "附件", "日志", "账号", "配置"],
+          "description": "主数据=菜品与会员档案；单据=订单与支付；记录=流水与余额"
+        },
+        "desc": { "type": "string" },
+        "status": { "enum": ["active", "candidate", "tombstone"] },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "type": "string" },
+              "type": { "type": "string" },
+              "required": { "type": "boolean", "default": false },
+              "constraint": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["to", "type"],
+            "properties": {
+              "to": { "$ref": "#/$defs/entityId" },
+              "type": { "enum": ["1:1", "1:n", "n:1", "n:n"] },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "removed_reason": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "tombstone" } }, "required": ["status"] },
+          "then": { "required": ["removed_reason"] }
+        }
+      ]
+    }
+  }
+}

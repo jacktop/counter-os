@@ -1,0 +1,74 @@
+# WP-10 · 打印与外设
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-10
+title: 打印与外设
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-060
+  - F-061
+terminal: web
+depends_on:
+  - WP-09
+scope:
+  implement:
+    - 结账小票打印任务生成与内容快照
+    - 小票重打与 print_count 递增
+    - 浏览器打印样式（小票宽度、字体、分页）
+    - 扫码枪键盘输入组件：区分扫码输入与人工输入
+    - 钱箱弹开：现金支付成功后触发
+    - 外设失败的降级提示
+  excluded:
+    - 后厨出品单打印（属 WP-06）
+    - 交班单打印
+    - 电子发票与发票二维码（Q-008 明确不做）
+    - 打印模板自定义与可视化编辑
+    - 多打印机与打印路由
+    - 原生打印驱动开发（使用操作系统与浏览器能力）
+contract:
+  apis:
+    - POST /api/v1/orders/{id}/print-receipt
+    - GET /api/v1/print-jobs/{id}
+  entities:
+    - PrintJob
+    - Order
+    - Payment
+    - Terminal
+  enums:
+    - PrintJobType
+    - PrintStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-060:
+    - 小票包含门店名、桌号、订单号、菜品明细与数量、做法忌口备注
+    - 小票包含原价、优惠类型与金额、抹零、应收、实收与各支付方式金额
+    - 小票包含挂账金额（若有）与会员标识（若有）
+    - 小票不含会员储值余额
+    - 打印失败时订单仍为 SETTLED，可稍后重打
+    - 重打会递增 print_count 并在任务上留痕
+    - 未结账订单不可打印小票
+  F-061:
+    - 扫码枪扫会员码可直接完成会员识别
+    - 扫码枪在结账界面的输入不会被误当作金额录入
+    - 现金支付成功后钱箱弹开
+    - 钱箱弹开失败时支付仍然成功，并提示手动开启
+    - 外设不可用时不阻塞收银主流程
+prototype:
+  file: null
+  usage: ignore
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 小票包含菜品明细、做法忌口备注、优惠、抹零、应收、实收与各支付方式金额
+  - 小票含挂账金额与会员标识，但不含会员储值余额
+  - 打印失败时订单仍为 SETTLED，可稍后重打
+  - 重打会递增 print_count 并留痕
+  - 未结账订单不可打印小票
+  - 扫码枪扫会员码可直接完成会员识别
+  - 扫码枪输入不会被误当作金额录入
+  - 钱箱弹开失败时支付仍然成功并提示手动开启
+  - 外设不可用时不阻塞收银主流程

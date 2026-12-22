@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>营业报表 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}
+.kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.kpi .k{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px}
+.kpi .k .l{font-size:12px;color:#6b7280}
+.kpi .k .v{font-family:Consolas,monospace;font-size:22px;font-weight:700;color:#111827;margin-top:6px}
+.kpi .k .s{font-size:11px;color:#9ca3af;margin-top:4px}
+.kpi .k.main{background:#111827;border-color:#111827}
+.kpi .k.main .l{color:#9ca3af}
+.kpi .k.main .v{color:#fbbf24}
+.kpi .k.main .s{color:#6b7280}
+.mix{display:flex;height:26px;border-radius:6px;overflow:hidden;margin:10px 0 8px}
+.mix i{display:block;height:100%}
+.lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#374151}
+.lg span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.lg .c1::before{background:#16a34a}
+.lg .c2::before{background:#2563eb}
+.lg .c3::before{background:#0ea5e9}
+.lg .c4::before{background:#f59e0b}
+.lg .c5::before{background:#ef4444}
+.st-AUTO{background:#fef3c7;color:#92400e}
+.st-CONFIRMED{background:#dcfce7;color:#166534}
+.st-ADJUSTED{background:#dbeafe;color:#1e40af}
+.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600}
+.tag{display:inline-block;font-size:11px;background:#f3f4f6;color:#6b7280;padding:1px 6px;border-radius:3px;margin-left:6px}
+.mob{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;margin-bottom:10px}
+.mob .t{font-size:12px;color:#6b7280}
+.mob .v{font-family:Consolas,monospace;font-size:18px;font-weight:700;margin-top:2px}
+.mob .r{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px solid #f3f4f6}
+.mob .r b{font-family:Consolas,monospace}
+.tabs{display:flex;gap:6px;margin-bottom:12px}
+.tabs span{padding:6px 14px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;background:#fff}
+.tabs span.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="topbar">
+  <h1>营业报表 · 2026-12-20 营业日</h1>
+  <div class="meta">
+    <span class="role-badge role-OWNER">OWNER</span>王总　全部门店
+  </div>
+</div>
+
+<div class="anno">
+  <b>标注交接稿 · 营业报表</b> · 归属 <code>WP-11</code> · 覆盖 <code>F-058</code>、<code>F-059</code>、<code>F-056</code>、<code>F-057</code><br>
+  <b>报表数据是实时聚合</b>，来源是订单与支付记录，<b>不依赖日结单</b>——日结单还没生成，报表也是准的。<br>
+  <b>营业日不是自然日</b>：按门店 <code>business_day_cutoff</code>（默认 03:00）切分，凌晨 2 点结的账属于<b>前一个</b>营业日。
+</div>
+
+<div class="tabs">
+  <span class="on">门店报表</span><span>多门店汇总</span><span>日结单</span>
+</div>
+
+<!-- 门店报表 -->
+<div class="card" data-f="F-058">
+  <h2>天河店 · 2026-12-20 <span style="font-weight:400;color:#9ca3af;font-size:12px">实时聚合，数据截至当前时刻</span></h2>
+
+  <div class="kpi">
+    <div class="k main">
+      <div class="l">营业额</div>
+      <div class="v">¥23,458.00</div>
+      <div class="s">= 全部 SETTLED 订单 receivable_fen 之和</div>
+    </div>
+    <div class="k">
+      <div class="l">订单数</div>
+      <div class="v">186</div>
+      <div class="s">已结账订单</div>
+    </div>
+    <div class="k">
+      <div class="l">客单价</div>
+      <div class="v">¥126.12</div>
+      <div class="s">= 营业额 ÷ 订单数</div>
+    </div>
+    <div class="k">
+      <div class="l">退单</div>
+      <div class="v" style="color:#dc2626">3 笔 / ¥286.00</div>
+      <div class="s">单独统计，<b>不计入营业额</b></div>
+    </div>
+  </div>
+
+  <h2 style="margin-top:18px">支付方式构成 <span style="font-weight:400;color:#9ca3af;font-size:12px">= 该范围内各方式 SUCCESS 支付记录的汇总</span></h2>
+  <div class="mix">
+    <i style="width:17.56%;background:#16a34a"></i>
+    <i style="width:48.11%;background:#2563eb"></i>
+    <i style="width:22.77%;background:#0ea5e9"></i>
+    <i style="width:9.42%;background:#f59e0b"></i>
+    <i style="width:2.13%;background:#ef4444"></i>
+  </div>
+  <div class="lg">
+    <span class="c1">现金 ¥4,120.00</span>
+    <span class="c2">微信 ¥11,286.00</span>
+    <span class="c3">支付宝 ¥5,342.00</span>
+    <span class="c4">储值抵扣 ¥2,210.00</span>
+    <span class="c5">挂账 ¥500.00</span>
+  </div>
+
+  <table style="margin-top:14px">
+    <thead><tr><th>支付方式</th><th class="num">笔数</th><th class="num">金额</th><th class="num">占比</th></tr></thead>
+    <tbody>
+      <tr><td>现金 CASH</td><td class="num">41</td><td class="num">¥4,120.00</td><td class="num">17.56%</td></tr>
+      <tr><td>微信 WECHAT</td><td class="num">98</td><td class="num">¥11,286.00</td><td class="num">48.11%</td></tr>
+      <tr><td>支付宝 ALIPAY</td><td class="num">47</td><td class="num">¥5,342.00</td><td class="num">22.77%</td></tr>
+      <tr><td>储值抵扣 STORED</td><td class="num">19</td><td class="num">¥2,210.00</td><td class="num">9.42%</td></tr>
+      <tr><td>挂账 DEBT</td><td class="num">2</td><td class="num">¥500.00</td><td class="num">2.13%</td></tr>
+      <tr style="font-weight:700;background:#f9fafb"><td>合计</td><td class="num">207</td><td class="num">¥23,458.00</td><td class="num">100%</td></tr>
+    </tbody>
+  </table>
+
+  <div class="anno">
+    <b>储值抵扣金额是营业数据，可见</b>；但报表里<b>不含任何会员储值余额</b>。<br>
+    这两件事经常被搞混：<b>「今天用储值付了多少钱」是营业数据</b>（老板该看），<b>「某会员卡里还剩多少钱」是储值数据</b>（只有老板娘能看，<code>F-041</code>）。<br>
+    合计笔数 207 &gt; 订单数 186 是正常的——<b>组合支付</b>让一张订单产生多笔支付记录。
+  </div>
+</div>
+
+<!-- 多门店汇总 -->
+<div class="card" data-f="F-059">
+  <h2>多门店汇总 <span style="font-weight:400;color:#9ca3af;font-size:12px">按营业额降序 · 仅 OWNER 与 MEMBER_OWNER 可调用</span></h2>
+  <table>
+    <thead><tr><th>门店</th><th class="num">订单数</th><th class="num">营业额</th><th class="num">客单价</th><th class="num">现金</th><th class="num">微信</th><th class="num">支付宝</th><th class="num">储值</th><th class="num">挂账</th></tr></thead>
+    <tbody>
+      <tr><td>天河店</td><td class="num">186</td><td class="num">¥23,458.00</td><td class="num">¥126.12</td><td class="num">4,120.00</td><td class="num">11,286.00</td><td class="num">5,342.00</td><td class="num">2,210.00</td><td class="num">500.00</td></tr>
+      <tr><td>越秀店</td><td class="num">152</td><td class="num">¥19,872.50</td><td class="num">¥130.74</td><td class="num">3,204.50</td><td class="num">9,880.00</td><td class="num">4,612.00</td><td class="num">1,876.00</td><td class="num">300.00</td></tr>
+      <tr><td>海珠店</td><td class="num">131</td><td class="num">¥15,340.00</td><td class="num">¥117.10</td><td class="num">2,890.00</td><td class="num">7,420.00</td><td class="num">3,610.00</td><td class="num">1,220.00</td><td class="num">200.00</td></tr>
+      <tr><td>番禺店</td><td class="num">98</td><td class="num">¥11,205.80</td><td class="num">¥114.34</td><td class="num">2,105.80</td><td class="num">5,600.00</td><td class="num">2,480.00</td><td class="num">1,020.00</td><td class="num">0.00</td></tr>
+      <tr><td>白云店</td><td class="num">84</td><td class="num">¥8,976.00</td><td class="num">¥106.86</td><td class="num">1,876.00</td><td class="num">4,320.00</td><td class="num">1,980.00</td><td class="num">800.00</td><td class="num">0.00</td></tr>
+      <tr style="font-weight:700;background:#f9fafb"><td>合计</td><td class="num">651</td><td class="num">¥78,852.30</td><td class="num">¥121.12</td><td class="num">14,196.30</td><td class="num">38,506.00</td><td class="num">18,024.00</td><td class="num">7,126.00</td><td class="num">1,000.00</td></tr>
+    </tbody>
+  </table>
+  <div class="anno" style="margin-bottom:0">
+    <b>汇总行的各门店金额之和必须等于合计</b>——这是可验算的硬约束，不是「大概对」。<br>
+    <b>MANAGER 调用这个接口返回 <code>40301</code>「无权限」</b>：店长只看得到本门店那张报表。
+  </div>
+</div>
+
+<!-- 日结单 -->
+<div class="card" data-f="F-056">
+  <h2>日结单 · 天河店 · 2026-12-20 <span class="pill st-AUTO">AUTO 待确认</span></h2>
+  <table>
+    <thead><tr><th>项目</th><th class="num">金额</th><th>口径</th></tr></thead>
+    <tbody>
+      <tr><td>订单数 / 退单数</td><td class="num">186 / 3</td><td>SETTLED 订单 / VOIDED 订单</td></tr>
+      <tr><td>原价合计</td><td class="num">¥24,910.00</td><td>全部 SETTLED 订单 gross_fen 之和</td></tr>
+      <tr><td>优惠合计</td><td class="num">−¥1,180.00</td><td>discount_fen 之和</td></tr>
+      <tr><td>抹零合计</td><td class="num">−¥272.00</td><td>rounding_fen 之和</td></tr>
+      <tr style="font-weight:700;background:#f9fafb"><td>应收合计</td><td class="num">¥23,458.00</td><td>receivable_fen 之和 = 原价 − 优惠 − 抹零</td></tr>
+      <tr><td>现金实收</td><td class="num">¥4,120.00</td><td rowspan="5">各方式 SUCCESS 支付记录汇总<br>五项之和 = 应收合计</td></tr>
+      <tr><td>微信实收</td><td class="num">¥11,286.00</td></tr>
+      <tr><td>支付宝实收</td><td class="num">¥5,342.00</td></tr>
+      <tr><td>储值抵扣</td><td class="num">¥2,210.00</td></tr>
+      <tr><td>新增挂账</td><td class="num">¥500.00</td></tr>
+      <tr style="color:#dc2626"><td>退单冲正</td><td class="num">¥286.00</td><td><b>单独统计，不混入实收</b></td></tr>
+    </tbody>
+  </table>
+
+  <div style="display:flex;gap:8px;margin-top:14px" data-f="F-057">
+    <button class="btn" style="flex:1">查看差异</button>
+    <button class="btn primary" style="flex:2">确认日结单</button>
+  </div>
+
+  <div class="anno">
+    <b>一个营业日只生成一张日结单</b>——重复执行<b>不产生第二张</b>，已存在则跳过并返回 <code>40944</code>「该营业日已对账」。<br>
+    <b>自动生成的日结单状态为 AUTO，需人工确认</b>（<code>F-057</code>）。确认后状态转 CONFIRMED 或 ADJUSTED，<b>不可再修改</b>，重复确认不产生第二次状态变更。<br>
+    <b>存在差异时必须填写处理说明</b>（1–200 位），否则返回 <code>40001</code>「请填写差异处理说明」。<br>
+    <b>差异处理不修改任何原始订单与支付记录</b>——只登记说明，账目本身不动。<br>
+    <b>生成失败不影响门店继续营业</b>：任务写运行日志并在下次调度时重试。
+  </div>
+</div>
+
+<!-- 手机端 -->
+<div class="card">
+  <h2>手机端 <span style="font-weight:400;color:#9ca3af;font-size:12px">响应式 Web，老板手机浏览器直接打开，无需装 App</span></h2>
+  <div style="display:grid;grid-template-columns:375px 1fr;gap:20px;align-items:start">
+    <div class="phone">
+      <div class="notch"></div>
+      <div style="font-size:13px;font-weight:600;margin-bottom:10px">营业报表 · 天河店</div>
+      <div style="font-size:11px;color:#9ca3af;margin-bottom:10px">2026-12-20 营业日</div>
+
+      <div class="mob" style="background:#111827;border-color:#111827">
+        <div class="t" style="color:#9ca3af">营业额</div>
+        <div class="v" style="color:#fbbf24">¥23,458.00</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+        <div class="mob" style="margin:0"><div class="t">订单数</div><div class="v">186</div></div>
+        <div class="mob" style="margin:0"><div class="t">客单价</div><div class="v">¥126.12</div></div>
+      </div>
+
+      <div class="mob">
+        <div class="t" style="margin-bottom:6px">支付方式构成</div>
+        <div class="mix" style="height:18px;margin:6px 0">
+          <i style="width:17.56%;background:#16a34a"></i>
+          <i style="width:48.11%;background:#2563eb"></i>
+          <i style="width:22.77%;background:#0ea5e9"></i>
+          <i style="width:9.42%;background:#f59e0b"></i>
+          <i style="width:2.13%;background:#ef4444"></i>
+        </div>
+        <div class="r"><span>现金</span><b>¥4,120.00</b></div>
+        <div class="r"><span>微信</span><b>¥11,286.00</b></div>
+        <div class="r"><span>支付宝</span><b>¥5,342.00</b></div>
+        <div class="r"><span>储值抵扣</span><b>¥2,210.00</b></div>
+        <div class="r" style="border-bottom:none"><span>挂账</span><b>¥500.00</b></div>
+      </div>
+
+      <div class="mob">
+        <div class="t" style="margin-bottom:6px">多门店汇总 <span class="tag">按营业额降序</span></div>
+        <div class="r"><span>天河店</span><b>¥23,458.00</b></div>
+        <div class="r"><span>越秀店</span><b>¥19,872.50</b></div>
+        <div class="r"><span>海珠店</span><b>¥15,340.00</b></div>
+        <div class="r"><span>番禺店</span><b>¥11,205.80</b></div>
+        <div class="r" style="border-bottom:none"><span>白云店</span><b>¥8,976.00</b></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="anno" style="margin-top:0">
+        <b>手机端不是另做一套</b>：同一个响应式页面，宽度自适应。<br>
+        验收口径是<b>「报表在手机浏览器上可正常展示，宽度自适应」</b>——375px 宽度下不出现横向滚动、金额不被截断、表格可读。
+      </div>
+      <div class="anno">
+        <b>手机上不做图表</b>：WP-11 明确排除「图表与可视化（只做表格）」。上面那条占比条是<b>原型示意</b>，实际交付用表格 + 百分比数字即可。<br>
+        <b>也不做</b>：报表导出（Q-009 待定）· 定时推送与邮件 · 同比环比与趋势 · 自定义维度 · 收银员个人业绩统计。
+      </div>
+      <div class="anno">
+        <b>老板在手机上能做什么</b>：看全部门店汇总、切换门店看明细、查日结单。<br>
+        <b>不能做什么</b>：<b>不能看储值余额</b>（<code>F-041</code>，OWNER 调用返回 <code>40302</code>「无权限查看储值数据」）。<br>
+        这是用户明确要求的——「老板娘管会员，不想让别人看到储值数据」，<b>老板也算「别人」</b>。
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="anno">
+  <b>权限差异</b><br>
+  <span class="role-badge role-OWNER">OWNER</span>全部门店报表 + 汇总 + 日结单；<b>储值余额不可见</b>（40302）<br>
+  <span class="role-badge role-MEMBER_OWNER">MEMBER_OWNER</span>全部门店报表 + 汇总 + 日结单；储值数据由 <code>WP-07</code> 的会员模块单独授权<br>
+  <span class="role-badge role-MANAGER">MANAGER</span><b>仅本门店</b>报表与日结单，可确认本门店日结单；<b>汇总接口返回 40301</b><br>
+  <span class="role-badge role-CASHIER">CASHIER</span><b>无报表权限</b>（40301）<br>
+  <span class="role-badge role-WAITER">WAITER</span><b>无报表权限</b>（40301）<br>
+  其他边界：日期范围超过 366 天返回 <code>40001</code>「查询范围不能超过一年」；起止日期颠倒返回 <code>40001</code>「起止日期不正确」；订单数为 0 时<b>客单价显示为 0 而非报错</b>。
+</div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,165 @@
+# WP-08 · 结账与支付
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-08
+title: 结账与支付
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-028
+  - F-029
+  - F-030
+  - F-031
+  - F-032
+  - F-033
+  - F-034
+  - F-035
+  - F-036
+  - F-037
+terminal: web
+depends_on:
+  - WP-07
+scope:
+  implement:
+    - 折扣择优服务：会员折扣与满减严格互斥，取减免额更大者，相等取会员折扣
+    - 抹零服务：手动触发，抹到元，0-99 分
+    - 满减规则 CRUD 与归档
+    - 现金支付与找零、微信支付宝记账支付、储值支付
+    - 组合支付：多笔多方式累计至应收
+    - 支付渠道适配层：五种方式的注册表与统一接口
+    - 结账完成：校验结平、关闭订单、释放桌台、创建打印任务、累计积分
+    - 幂等中间件：Idempotency-Key 全链路去重
+    - 前端：结账页、支付页
+  excluded:
+    - 微信、支付宝官方支付接口对接（一期记账，预留适配层）
+    - 银行卡与银联支付
+    - 储值不足挂账（属 WP-09，需审批）
+    - 退单与退款（属 WP-09）
+    - 发票与税控
+    - 挂账利息计算
+contract:
+  apis:
+    - POST /api/v1/orders/{id}/settle
+    - POST /api/v1/orders/{id}/payments
+    - GET /api/v1/orders/{id}/payments
+    - GET /api/v1/discount-rules
+    - POST /api/v1/discount-rules
+    - POST /api/v1/discount-rules/{id}/archive
+  entities:
+    - Order
+    - OrderLine
+    - Payment
+    - Member
+    - MemberLevel
+    - StoredBalance
+    - StoredLedger
+    - FullReductionRule
+    - DiningTable
+    - Shift
+    - PrintJob
+  enums:
+    - DiscountType
+    - PayMethod
+    - PayStatus
+    - OrderStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-028:
+    - 原价 100 元、会员 95 折、满 100 减 10 时：会员减免 5 元、满减减免 10 元，采纳满减，discount_type 为 FULL_REDUCTION，discount_fen 为 1000
+    - 原价 200 元、会员 88 折、满 100 减 10 时：会员减免 24 元、满减减免 10 元，采纳会员折扣，discount_type 为 MEMBER，discount_fen 为 2400
+    - 原价 100 元、会员 9 折、满 100 减 10 时：两者减免均为 10 元，采纳会员折扣，discount_type 为 MEMBER
+    - 原价 80 元、会员 95 折、满 100 减 10 时：满减未达门槛，采纳会员折扣，discount_fen 为 400
+    - 未绑定会员且未达满减门槛时，discount_type 为 NONE 且 discount_fen 为 0
+    - 会员折扣与满减从不同时生效，discount_fen 恒等于被选中那一项的减免额
+    - 订单上记录了 discount_type，事后可判读当时采纳了哪一项
+    - 全部计算使用整数分，任意输入下结果不出现小数
+    - 抹零不参与本项择优，discount_fen 不含抹零金额
+  F-029:
+    - 应收 88.60 元时触发抹零，rounding_fen 为 60，receivable_fen 变为 8800
+    - 应收 88.00 元时触发抹零，rounding_fen 为 0，receivable_fen 保持 8800
+    - 抹零金额恒在 0 到 99 分之间，不会出现 100 分及以上
+    - 不触发抹零时 rounding_fen 为 0，应收等于原价减折扣
+    - 重复触发抹零不叠加，金额不会二次减少
+    - 抹零金额记录在订单上并可在订单详情与报表中查到
+    - 抹零不影响 discount_type 与 discount_fen
+  F-030:
+    - 新建规则后，结账时达到门槛即被纳入候选
+    - 同时存在满 100 减 10 与满 200 减 25 时，原价 250 元采用满 200 减 25
+    - reduce_fen 大于等于 threshold_fen 的规则创建被拒绝
+    - 归档规则不参与新订单折扣计算
+    - 规则变更不影响已结账订单的 discount_fen
+    - 规则维护操作产生操作日志
+  F-031:
+    - 应收 88 元、实收 100 元时，支付记录 amount_fen 为 8800，change_fen 为 1200
+    - 实收小于应收时支付被拒绝
+    - 支付金额超过订单剩余应收时被拒绝
+    - 两台收银机对同一订单同时收款，paid_fen 不会超过 receivable_fen
+    - 重复 Idempotency-Key 返回首次支付结果，不重复累加已收金额
+    - 找零金额不产生独立的支付记录
+  F-032:
+    - 登记后订单已收金额增加，支付方式记录为 WECHAT 或 ALIPAY
+    - 商户单号可登记也可留空
+    - 支付金额超过剩余应收时被拒绝
+    - 重复 Idempotency-Key 返回首次支付结果
+    - 系统不发起任何对微信或支付宝的支付接口调用
+    - 二期接入官方接口时仅需替换支付渠道适配层实现，结账流程代码不变
+  F-033:
+    - 储值支付成功后会员储值余额减少对应金额
+    - 储值流水新增一条 OUT 记录，balance_after_fen 与实际余额一致
+    - 余额不足时支付被拒绝，且响应中不包含当前余额数值
+    - 余额 100 元时两台收银机同时各扣 80 元，只能成功一笔，余额不会变成负数
+    - 未绑定会员的订单使用储值支付被拒绝
+    - 余额扣减使用条件更新，代码中不存在先查询后扣减的写法
+    - 重复 Idempotency-Key 返回首次支付结果，不重复扣减储值
+  F-034:
+    - 应收 100 元可由现金 40 元加微信 60 元两笔完成
+    - 应收 100 元可由储值 30 元、现金 20 元、支付宝 50 元三笔完成
+    - 每笔支付金额不得超过订单剩余应收
+    - 累计支付金额等于应收时订单才允许关闭
+    - 订单详情列出全部支付记录及其方式与金额
+    - orders.paid_fen 恒等于该订单全部 SUCCESS 支付记录的 amount_fen 之和
+  F-035:
+    - 结账成功后订单状态为 SETTLED，桌台状态回到 FREE
+    - 金额未结平时结账被拒绝且返回尚欠金额
+    - 两个收银员同时点结账，订单只被关闭一次，不产生两份小票
+    - 结账成功后订单不可再下单、加菜、退菜
+    - 结账成功后会员积分按本单实收金额累计
+    - 结账成功后生成小票打印任务
+    - 小票打印失败不影响结账事务，订单仍为 SETTLED
+    - 结账操作产生一条操作日志
+  F-036:
+    - 五种支付方式各有独立实现且注册在同一入口
+    - 结账流程代码中不出现任何具体渠道的判断分支
+    - 一期全部实现为记账模式，不发起任何外部支付接口调用
+    - 新增一个模拟渠道实现时，结账流程代码无需修改即可跑通
+    - 进程启动时校验渠道注册表完整性，缺实现即启动失败
+  F-037:
+    - 同一 Idempotency-Key 重复提交支付，只产生一条支付记录
+    - 同一 Idempotency-Key 重复提交储值支付，只扣减一次余额
+    - 同一 Idempotency-Key 重复提交结账，订单只关闭一次
+    - 同一 key 携带不同请求体时被拒绝
+    - 未传幂等键时接口照常执行且不做去重
+    - 业务事务回滚后同一 key 可重新提交
+prototype:
+  file: 07-prototype/checkout.html
+  usage: reference
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 折扣择优的 9 条验收用例全部通过，包括减免额相等时取会员折扣
+  - 会员折扣与满减从不同时生效，discount_fen 恒等于被选中那一项的减免额
+  - 满减门槛以订单原价为基数，不是折后金额
+  - 全部金额运算使用整数分，任意输入下结果不出现小数
+  - 抹零金额恒在 0 到 99 分之间，重复触发不叠加
+  - 应收 100 元可由现金加微信两笔、或储值加现金加支付宝三笔完成
+  - 每笔支付金额不得超过订单剩余应收
+  - 余额 100 元时两台收银机同时扣 80 元，只能成功一笔
+  - 储值余额不足时支付被拒绝且响应不含余额数值
+  - 结账后订单状态为 SETTLED，桌台回到 FREE
+  - 两个收银员同时点结账，订单只关闭一次，不产生两份小票
+  - 重复 Idempotency-Key 不重复收款、不重复扣储值、不重复结账
+  - 结账流程代码中不出现任何具体支付渠道的判断分支
+  - 系统不发起任何对微信或支付宝的支付接口调用

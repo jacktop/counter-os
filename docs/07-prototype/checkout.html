@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>结账 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}
+.split{display:grid;grid-template-columns:1fr 420px;gap:16px;align-items:start}
+.cand{border:1px solid #e5e7eb;border-radius:6px;padding:10px 12px;margin-bottom:8px;font-size:13px}
+.cand.win{border:2px solid #16a34a;background:#f0fdf4}
+.cand.lose{background:#f9fafb;color:#9ca3af}
+.cand .h{display:flex;justify-content:space-between;align-items:center;font-weight:600}
+.cand .f{font-family:Consolas,monospace;font-size:12px;margin-top:4px}
+.badge{font-size:11px;padding:1px 7px;border-radius:3px;font-weight:600}
+.badge.win{background:#16a34a;color:#fff}
+.badge.lose{background:#e5e7eb;color:#6b7280}
+.payrow{display:grid;grid-template-columns:auto 1fr auto auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #f3f4f6;font-size:13px}
+.payrow .m{font-weight:600}
+.payrow .a{font-family:Consolas,monospace;font-weight:600;text-align:right}
+.payrow .s{font-size:11px;color:#16a34a}
+.payrow.pending{color:#9ca3af}
+.idem{font-family:Consolas,monospace;font-size:11px;color:#9ca3af}
+.owed{background:#fef2f2;border:2px solid #ef4444;border-radius:8px;padding:12px 14px;margin-top:10px}
+.owed .n{font-family:Consolas,monospace;font-size:22px;font-weight:700;color:#dc2626}
+table.ex td,table.ex th{font-size:12px;padding:6px 8px}
+table.ex td.mono{font-family:Consolas,monospace}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="topbar">
+  <h1>结账 · A03 桌 · ORD-20261221-0007</h1>
+  <div class="meta">
+    <span class="role-badge role-CASHIER">CASHIER</span>张三　班次 SHF-20261221-001
+  </div>
+</div>
+
+<div class="anno">
+  <b>标注交接稿 · 结账</b> · 归属 <code>WP-08</code> · 覆盖 <code>F-028</code>、<code>F-029</code>、<code>F-031</code>~<code>F-035</code>、<code>F-037</code><br>
+  <b>本页是全包最关键的一页</b>。折扣怎么算、抹零怎么抹、组合支付怎么累计，都在这里定死。<br>
+  算法唯一依据：<code>03-implementation-spec.md §2.3</code>；流程图：<code>06-flows/04-discount-engine.mmd</code>。<b>三处必须完全一致</b>，任何一处改了另两处都要跟着改。
+</div>
+
+<div class="split">
+
+  <!-- 左：金额构成 + 支付记录 -->
+  <div>
+
+    <div class="card">
+      <h2>订单明细 <span style="font-weight:400;color:#9ca3af;font-size:12px">会员：王女士　等级：银卡 95 折</span></h2>
+      <table>
+        <tbody>
+          <tr><td>宫保鸡丁 × 2 <span style="color:#2563eb;font-size:12px">做法：少油　忌口：不要花生</span></td><td class="num">¥76.00</td></tr>
+          <tr><td>水煮牛肉 × 1 <span style="color:#2563eb;font-size:12px">做法：微辣</span></td><td class="num">¥58.00</td></tr>
+          <tr><td>蒜蓉时蔬 × 1</td><td class="num">¥18.00</td></tr>
+          <tr><td>米饭 × 1</td><td class="num">¥3.50</td></tr>
+          <tr style="color:#9ca3af"><td style="text-decoration:line-through">麻婆豆腐 × 1（已退 1 份）</td><td class="num">¥0.00</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" data-f="F-028">
+      <h2>折扣择优 <span style="font-weight:400;color:#9ca3af;font-size:12px">两个候选各自按原价独立计算，严格互斥，只取减免更大的一个</span></h2>
+
+      <div class="cand lose">
+        <div class="h"><span>候选 A · 会员折扣（银卡 95 折）</span><span class="badge lose">未生效</span></div>
+        <div class="f">A_fen = floor( 15550 × (10000 − 9500) ÷ 10000 ) = floor( 777.5 ) = <b>777</b> 分 = ¥7.77</div>
+      </div>
+
+      <div class="cand win">
+        <div class="h"><span>候选 B · 满减（满 100 减 10）</span><span class="badge win">已采用</span></div>
+        <div class="f">门槛判定：threshold_fen 10000 ≤ gross_fen 15550 ✓　→　B_fen = reduce_fen = <b>1000</b> 分 = ¥10.00</div>
+      </div>
+
+      <div class="anno">
+        <b>择优结果</b>：B_fen (1000) &gt; A_fen (777) → 采用<b>满减</b>，<code>discount_type = FULL_REDUCTION</code>，<code>discount_fen = 1000</code>。<br>
+        <b>会员折扣完全不生效</b>——它不是「先打 95 折再减 10」，而是<b>根本没参与</b>。<code>discount_fen</code> 恒等于被选中那一项的减免额。<br>
+        <b>除法向下取整</b>：777.5 → 777，宁可少给顾客 1 分钱优惠，也不能出现「多优惠一分钱」的账实不符。
+      </div>
+
+      <div style="margin-top:12px">
+        <div class="amt-row"><span>原价合计 <code>gross_fen</code></span><span class="v">¥155.50</span></div>
+        <div class="amt-row"><span>优惠 <code>discount_fen</code> · FULL_REDUCTION</span><span class="v neg">−¥10.00</span></div>
+        <div class="amt-row" data-f="F-029"><span>抹零 <code>rounding_fen</code></span><span class="v neg">−¥0.50</span></div>
+        <div class="amt-row total"><span>应收 <code>receivable_fen</code></span><span class="v">¥145.00</span></div>
+      </div>
+
+      <div class="anno">
+        <b>抹零</b>（<code>F-029</code>）由<b>收银员手动勾选</b>，系统不自动执行。<br>
+        基数是<b>折后金额</b>：<code>base = gross_fen − discount_fen = 15550 − 1000 = 14550</code>；<br>
+        <code>rounding_fen = 14550 mod 100 = 50</code>；<code>receivable_fen = 14550 − 50 = 14500</code>。<br>
+        <b>抹零恒在 0–99 分</b>，永远抹不到 1 元以上。<b>重复触发不叠加</b>——同一应收金额再点一次抹零，结果不变，金额不会二次减少。<br>
+        抹零<b>不参与</b>折扣择优，也不影响 <code>discount_type</code> 与 <code>discount_fen</code>。
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>折扣算例 <span style="font-weight:400;color:#9ca3af;font-size:12px">F-028 的 9 条验收，这里列关键的 5 条；全部必须有用例覆盖</span></h2>
+      <table class="ex">
+        <thead>
+          <tr><th>原价</th><th>会员折扣</th><th>满减</th><th>候选 A</th><th>候选 B</th><th>采纳</th><th class="num">discount_fen</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono">100.00</td><td>95 折</td><td>满 100 减 10</td><td class="mono">500</td><td class="mono">1000</td><td><b>满减</b></td><td class="num mono">1000</td></tr>
+          <tr><td class="mono">200.00</td><td>88 折</td><td>满 100 减 10</td><td class="mono">2400</td><td class="mono">1000</td><td><b>会员折扣</b></td><td class="num mono">2400</td></tr>
+          <tr style="background:#fffbeb"><td class="mono">100.00</td><td>9 折</td><td>满 100 减 10</td><td class="mono">1000</td><td class="mono">1000</td><td><b>会员折扣</b>（相等取 A）</td><td class="num mono">1000</td></tr>
+          <tr><td class="mono">80.00</td><td>95 折</td><td>满 100 减 10</td><td class="mono">400</td><td>未达门槛</td><td><b>会员折扣</b></td><td class="num mono">400</td></tr>
+          <tr><td class="mono">250.00</td><td>—</td><td>满 100 减 10 + 满 200 减 25</td><td>无</td><td class="mono">2500</td><td><b>满 200 减 25</b>（取门槛最大）</td><td class="num mono">2500</td></tr>
+          <tr><td class="mono">任意</td><td>无会员</td><td>未达门槛</td><td>无</td><td>无</td><td><b>NONE</b></td><td class="num mono">0</td></tr>
+        </tbody>
+      </table>
+      <div class="anno" style="margin-bottom:0">
+        <b>四条不可违反的约束</b>：① 会员折扣与满减<b>从不同时生效</b>　② 满减门槛以<b>订单原价</b>为基数，<b>不是</b>折后金额　③ <code>A_fen</code> 除法<b>向下取整</b>　④ 抹零不参与择优，恒在 0–99 分。<br>
+        <b>全程整数分</b>，任何输入下结果不出现小数。禁止 REAL / FLOAT 参与金额运算。
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 右：支付 -->
+  <div>
+
+    <div class="card">
+      <h2>支付方式 <span style="font-weight:400;color:#9ca3af;font-size:12px">可任意组合，累计到应收为止</span></h2>
+
+      <div class="pay-methods">
+        <div class="pay" data-f="F-031"><span class="ic">💵</span>现金</div>
+        <div class="pay" data-f="F-032"><span class="ic">💚</span>微信</div>
+        <div class="pay" data-f="F-032"><span class="ic">💙</span>支付宝</div>
+        <div class="pay" data-f="F-033"><span class="ic">💳</span>储值</div>
+      </div>
+
+      <div style="margin-top:14px">
+        <div class="amt-row"><span>应收</span><span class="v">¥145.00</span></div>
+        <div class="amt-row"><span>已收 <code>paid_fen</code></span><span class="v">¥110.00</span></div>
+      </div>
+
+      <div class="owed">
+        <div style="font-size:13px;color:#991b1b;font-weight:600">尚欠金额</div>
+        <div class="n">¥35.00</div>
+        <div style="font-size:12px;color:#991b1b;margin-top:4px">还差 ¥35.00 才能结账 · 剩余应收 = receivable_fen − paid_fen</div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" style="flex:1">挂账申请</button>
+        <button class="btn primary" style="flex:2" data-f="F-035">结账</button>
+      </div>
+      <div class="tip" style="font-size:12px;color:#9ca3af;margin-top:8px">
+        「结账」按钮在 <code>paid_fen ≠ receivable_fen</code> 时<b>不可点</b>，接口同样拒绝并返回 <code>40927</code>「尚有未收金额」及尚欠金额。
+      </div>
+    </div>
+
+    <div class="card" data-f="F-034">
+      <h2>支付记录 <span style="font-weight:400;color:#9ca3af;font-size:12px">一张订单多笔多方式</span></h2>
+
+      <div class="payrow">
+        <span class="m">储值</span>
+        <span class="idem">Idem-Key: 7f3a…c1</span>
+        <span class="s">成功</span>
+        <span class="a">¥50.00</span>
+      </div>
+      <div class="payrow">
+        <span class="m">微信</span>
+        <span class="idem">Idem-Key: 9b2e…4d　商户单号：42000020261221…</span>
+        <span class="s">成功</span>
+        <span class="a">¥60.00</span>
+      </div>
+      <div class="payrow pending">
+        <span class="m">现金</span>
+        <span class="idem">待登记</span>
+        <span class="s" style="color:#9ca3af">—</span>
+        <span class="a">¥35.00</span>
+      </div>
+
+      <div class="anno">
+        <b>每笔支付都不超过剩余应收</b>。剩余应收在同一事务内读取（<code>receivable_fen − paid_fen</code>），<br>
+        超出即返回 <code>40923</code>「支付金额超过应收」。<br>
+        <b>已收金额用原子累加</b>：两台收银机同时对同一订单收款，<code>paid_fen</code> 不会超过 <code>receivable_fen</code>。<br>
+        <b>单笔失败不影响其他已成功的笔</b>，订单保持 OPEN 直到累计金额等于应收。
+      </div>
+    </div>
+
+    <div class="card" data-f="F-031">
+      <h2>现金找零</h2>
+      <div class="field">
+        <label>本笔现金支付金额</label>
+        <input type="text" value="35.00" readonly>
+      </div>
+      <div class="field">
+        <label>实收现金</label>
+        <input type="text" value="50.00" readonly>
+        <div class="hint">实收不得小于本笔支付金额，否则返回 <code>40001</code>「实收金额不足」。</div>
+      </div>
+      <div class="amt-row total" style="font-size:16px"><span>找零</span><span class="v">¥15.00</span></div>
+      <div class="anno" style="margin-bottom:0">
+        <code>change_fen = tendered_fen − amount_fen</code>，<b>由服务端计算</b>，前端只做展示。<br>
+        支付记录记 <code>amount_fen = 3500</code>、<code>change_fen = 1500</code>；<b>找零不产生独立的支付记录</b>，也不计入 <code>paid_fen</code>。
+      </div>
+    </div>
+
+    <div class="card" data-f="F-032">
+      <h2>扫码支付（一期记账模式）</h2>
+      <div class="anno" style="margin-top:0">
+        <b>一期不接微信 / 支付宝官方接口</b>。流程是：顾客扫码付款 → <b>收银员肉眼确认到账</b> → 在系统登记。<br>
+        系统<b>不发起任何对微信或支付宝的支付接口调用</b>，也不做支付结果回调。<br>
+        <b>商户单号可登记也可留空</b>（0–64 位），作为日后对账凭证。<br>
+        <b>二期接官方接口只替换支付渠道适配层实现</b>（<code>F-036</code>），结账流程代码一行不改——结账流程里<b>不出现任何具体支付渠道的判断分支</b>。
+      </div>
+    </div>
+
+    <div class="card" data-f="F-033">
+      <h2>储值支付</h2>
+      <div class="anno" style="margin-top:0">
+        <b>必须先绑定会员</b>，非会员订单返回 <code>40924</code>「储值支付需先绑定会员」。<br>
+        <b>余额扣减用条件更新</b>：<code>UPDATE stored_balance SET balance_fen = balance_fen − :amt WHERE member_id = :id AND balance_fen &gt;= :amt</code>。<br>
+        影响行数为 0 即表示余额不足——<b>一条语句同时解决充足性判定与并发争抢</b>，代码中<b>不存在先查询后扣减的写法</b>。<br>
+        余额 100 元时两台收银机同时各扣 80 元，<b>只能成功一笔</b>，余额不会变成负数。
+      </div>
+      <div class="anno" style="background:#fef2f2;border-left-color:#dc2626;color:#7f1d1d">
+        <b>余额不足时的界面</b>：只显示「储值余额不足」（<code>40925</code>），<b>绝不显示当前余额数值</b>。<br>
+        收银员此时有两条路：① 改用现金 / 微信 / 支付宝　② 发起<b>挂账申请</b>（需店长审批，属 <code>WP-09</code>）。<br>
+        <b>这一页看不到储值余额是设计如此</b>——储值数据只有老板娘可见（<code>F-041</code>，非 MEMBER_OWNER 一律 <code>40302</code>）。
+      </div>
+    </div>
+
+    <div class="card" data-f="F-037">
+      <h2>幂等与防重复提交</h2>
+      <div class="anno" style="margin-top:0">
+        <b>每一笔写操作都带 <code>Idempotency-Key</code> 请求头</b>，前端在打开支付弹窗时生成，<b>重试时复用同一个 key</b>。<br>
+        · 同一 key 重复提交支付 → 只产生一条支付记录<br>
+        · 同一 key 重复提交储值支付 → 只扣一次余额<br>
+        · 同一 key 重复提交结账 → 订单只关闭一次，不产生两份小票<br>
+        · 同一 key 携带<b>不同请求体</b> → 拒绝，返回 <code>40006</code>「幂等键已被不同请求占用」<br>
+        · <b>业务事务回滚后，同一 key 可以重新提交</b>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="anno">
+  <b>结账完成</b>（<code>F-035</code>）—— <b>一个事务内</b>完成六件事，缺一不可：<br>
+  ① 锁定订单并校验金额结平（<code>paid_fen = receivable_fen</code>）　② 订单 <code>OPEN → SETTLED</code>　③ <b>释放桌台</b>（<code>ORDERED → FREE</code>，<code>current_order_id</code> 置空）<br>
+  ④ <b>创建小票打印任务</b>　⑤ <b>累计积分</b>（按本单实收，1 元 = 1 积分，向下取整）　⑥ 写操作日志<br>
+  <b>订单状态更新用条件 UPDATE</b>（<code>WHERE status = 'OPEN'</code>）：两个收银员同时点结账，<b>订单只被关闭一次</b>，不产生两份小票。<br>
+  <b>打印失败不影响结账</b>：订单仍是 SETTLED，打印任务置 FAILED，可在订单详情中<b>重打</b>（<code>print_count</code> 递增留痕）。<br>
+  结账后订单<b>不可再下单、加菜、退菜</b>——只能走<b>退单审批</b>（<code>WP-09</code>），收银员不可自行撤销。
+</div>
+
+<div class="anno">
+  <b>这一页不做什么</b>（WP-08 <code>excluded</code>）<br>
+  微信 / 支付宝官方支付接口对接（一期记账，预留适配层）　·　银行卡与银联　·　<b>储值不足挂账</b>（属 WP-09，需审批）　·　<b>退单与退款</b>（属 WP-09）　·　发票与税控　·　挂账利息<br>
+  <b>断网时这一页直接停用</b>：不做离线收银。储值余额、挂账余额、积分、折扣规则全在服务端，离线无法保证资金安全——宁可停业提示，也不能让账错。
+</div>
+
+</div>
+</body>
+</html>

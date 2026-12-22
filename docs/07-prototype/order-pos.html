@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>点餐收银 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}
+.split{display:grid;grid-template-columns:1fr 380px;gap:16px;align-items:start}
+.cat{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.cat span{padding:6px 14px;border:1px solid #d1d5db;border-radius:16px;font-size:13px;background:#fff}
+.cat span.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
+.line{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #f3f4f6;font-size:13px}
+.line .n{font-weight:600}
+.line .q{font-family:Consolas,monospace;color:#6b7280}
+.line .a{font-family:Consolas,monospace;font-weight:600}
+.line.ret{color:#9ca3af;text-decoration:line-through}
+.note{font-size:12px;color:#2563eb;margin-top:2px}
+.qty{display:inline-flex;align-items:center;gap:6px}
+.qty b{font-family:Consolas,monospace;min-width:18px;text-align:center}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="topbar">
+  <h1>点餐 · A03 桌 · ORD-20261221-0007</h1>
+  <div class="meta"><span class="role-badge role-CASHIER">CASHIER</span>张三　菜单版本 v87</div>
+</div>
+
+<div class="anno">
+  <b>标注交接稿 · 点餐收银</b> · 归属 <code>WP-06</code> · 覆盖 <code>F-022</code>、<code>F-023</code>、<code>F-024</code>、<code>F-025</code><br>
+  左栏点餐，右栏订单。右栏金额<b>实时重算</b>，每一次加菜退菜后都要与后端一致。<br>
+  <b>菜单版本号</b>显示在顶栏：进入本页前必须校验，落后则重新拉取（<code>F-020</code>）。
+</div>
+
+<div class="split">
+
+  <!-- 左：菜单 -->
+  <div>
+    <div class="card">
+      <h2>菜单 <span style="font-weight:400;color:#9ca3af;font-size:12px">只显示本店已上架、未估清、未过期的菜品</span></h2>
+
+      <div class="cat">
+        <span class="on">热菜</span><span>凉菜</span><span>汤品</span><span>主食</span><span>饮品</span>
+      </div>
+
+      <div class="item" data-f="F-022">
+        <div>
+          <div class="nm">宫保鸡丁 <span class="tag seasonal">时令</span></div>
+          <div style="font-size:12px;color:#9ca3af;margin-top:2px">份 · 可选做法与忌口</div>
+        </div>
+        <div class="pr">¥38.00</div>
+        <button class="btn primary" style="padding:6px 12px">+ 加入</button>
+      </div>
+
+      <div class="item" data-f="F-022">
+        <div><div class="nm">水煮牛肉</div></div>
+        <div class="pr">¥58.00</div>
+        <button class="btn primary" style="padding:6px 12px">+ 加入</button>
+      </div>
+
+      <div class="item soldout" data-f="F-017">
+        <div>
+          <div class="nm">清蒸鲈鱼 <span class="tag">已估清</span></div>
+          <div style="font-size:12px;margin-top:2px">原因：今日进货未到</div>
+        </div>
+        <div class="pr">¥68.00</div>
+        <button class="btn disabled" style="padding:6px 12px" disabled>不可点</button>
+      </div>
+
+      <div class="item" data-f="F-022">
+        <div><div class="nm">麻婆豆腐</div></div>
+        <div class="pr">¥22.00</div>
+        <button class="btn primary" style="padding:6px 12px">+ 加入</button>
+      </div>
+
+      <div class="item" data-f="F-022">
+        <div><div class="nm">蒜蓉时蔬</div></div>
+        <div class="pr">¥18.00</div>
+        <button class="btn primary" style="padding:6px 12px">+ 加入</button>
+      </div>
+    </div>
+
+    <div class="anno">
+      <b>估清菜品</b>（<code>F-017</code>）置灰不可点，并显示估清原因。<br>
+      <b>三条兜底</b>保证「估清的菜点不进去」：① 进入本页前校验版本 ② 断线重连后强制拉取 ③ <b>下单接口服务端二次校验</b>。<br>
+      第 ③ 条是正确性底线——<b>即使前端缓存过期，服务端也会拒绝</b>，返回 <code>40917</code>。
+    </div>
+  </div>
+
+  <!-- 右：订单 -->
+  <div>
+    <div class="card">
+      <h2>订单明细</h2>
+
+      <div class="line" data-f="F-022">
+        <div>
+          <div class="n">宫保鸡丁</div>
+          <div class="note">做法：少油　忌口：不要花生</div>
+        </div>
+        <div class="qty"><span class="btn" style="padding:2px 8px">−</span><b>2</b><span class="btn" style="padding:2px 8px">+</span></div>
+        <div class="a">¥76.00</div>
+      </div>
+
+      <div class="line" data-f="F-023">
+        <div>
+          <div class="n">水煮牛肉</div>
+          <div class="note">做法：微辣</div>
+        </div>
+        <div class="qty"><span class="btn" style="padding:2px 8px">−</span><b>1</b><span class="btn" style="padding:2px 8px">+</span></div>
+        <div class="a">¥58.00</div>
+      </div>
+
+      <div class="line ret" data-f="F-024">
+        <div>
+          <div class="n">麻婆豆腐</div>
+          <div style="font-size:12px;color:#dc2626;text-decoration:none">已退 1 份 · 原因：顾客改主意</div>
+        </div>
+        <div class="qty"><b>0</b></div>
+        <div class="a">¥0.00</div>
+      </div>
+
+      <div class="line" data-f="F-023">
+        <div><div class="n">蒜蓉时蔬</div></div>
+        <div class="qty"><span class="btn" style="padding:2px 8px">−</span><b>1</b><span class="btn" style="padding:2px 8px">+</span></div>
+        <div class="a">¥18.00</div>
+      </div>
+
+      <div style="margin-top:12px">
+        <div class="amt-row">
+          <span>原价合计</span>
+          <span class="v" data-f="F-022">¥152.00</span>
+        </div>
+        <div style="font-size:12px;color:#9ca3af;padding:4px 0">
+          优惠与抹零在<b>结账页</b>计算，此处只显示原价
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-top:14px">
+        <button class="btn" style="flex:1" data-f="F-026">打印后厨单</button>
+        <button class="btn primary" style="flex:2" data-f="F-035">去结账</button>
+      </div>
+    </div>
+
+    <div class="anno">
+      <b>加菜与首次下单走同一套校验</b>（<code>F-023</code>），不做特殊处理。<br>
+      加菜产生的新订单行 <code>kitchen_printed = false</code>，会被后厨单打印任务选中；<b>此前已打印的行不会被重复打印</b>。
+    </div>
+
+    <div class="anno">
+      <b>退菜</b>（<code>F-024</code>）必须填原因。<br>
+      订单行<b>不物理删除</b>：部分退则保持 ACTIVE 并累加 <code>returned_quantity</code>；整行退完才转 RETURNED。<br>
+      退菜时锁定订单行（<code>SELECT ... FOR UPDATE</code>），<b>两个收银员同时退同一行不会超退</b>。<br>
+      已结账订单退菜被拒绝，提示走<b>退单审批</b>。
+    </div>
+
+    <div class="anno">
+      <b>做法与忌口</b>（<code>F-022</code>）分两组展示，来自 <code>item_options</code>：<br>
+      · <code>COOKING</code> 做法：少油、微辣、少盐<br>
+      · <code>AVOID</code> 忌口：不要花生、不要香菜<br>
+      也允许<b>手工输入</b>备注（各 100 字上限）。备注文本固化在订单行上，选项归档不影响历史订单。
+    </div>
+  </div>
+
+</div>
+</div>
+</body>
+</html>

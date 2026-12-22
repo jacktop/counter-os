@@ -1,0 +1,56 @@
+# WP-12 · 收银端联调与断网降级
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-12
+title: 收银端联调与断网降级
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-064
+terminal: web
+depends_on:
+  - WP-11
+scope:
+  implement:
+    - 收银端心跳与断网检测 composable
+    - 断网横幅与操作按钮禁用
+    - 恢复连接后自动解除限制并重新校验菜单版本
+    - 收银端全流程联调：带位 → 开台 → 点餐 → 加退菜 → 结账 → 打印 → 交班
+    - 收银端性能优化：结账 P95 ≤ 800ms（不含打印）
+  excluded:
+    - 离线收银与离线订单补传（一期明确不做）
+    - 纸质单据补录功能
+    - 收银端原生客户端
+    - 自动重连时的订单冲突合并
+contract:
+  apis: []
+  entities:
+    - Terminal
+  enums:
+    - TerminalStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-064:
+    - 心跳连续 3 次失败后界面显示断网提示
+    - 断网期间开台、下单、结账按钮不可点击
+    - 断网期间不发起任何写请求
+    - 恢复连接后自动解除限制并重新拉取菜单
+    - 断网提示为显式横幅，不会静默失败
+    - 已结账的订单数据不因断网丢失
+prototype:
+  file: null
+  usage: ignore
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 心跳连续 3 次失败后界面显示断网提示
+  - 断网期间开台、下单、加菜、退菜、结账按钮不可点击
+  - 断网期间不发起任何写请求
+  - 恢复连接后自动解除限制并重新拉取菜单
+  - 断网提示为显式横幅，不会静默失败
+  - 已结账的订单数据不因断网丢失
+  - 收银端全流程联调走通：带位到交班的完整链路
+  - 结账响应 P95 ≤ 800ms（不含打印）

@@ -1,0 +1,40 @@
+%% 带位开台与点餐加退菜
+%% 覆盖 F-010 / F-021 / F-022 / F-023 / F-024
+%% 依据 03-implementation-spec.md §3.9 事务边界
+flowchart TD
+    A[服务员带位] --> B[POST /tables/{id}/seat]
+    B --> C{条件 UPDATE<br/>WHERE status = FREE}
+    C -- 影响行数 0 --> D[40904 桌台已被占用]
+    C -- 影响 1 行 --> E[桌台 SEATED<br/>登记人数与时间]
+    E --> F[收银员开台]
+    F --> G[POST /orders]
+    G --> H{本门店有 OPEN 班次?}
+    H -- 否 --> I[40915 请先开班]
+    H -- 是 --> J{条件 UPDATE 桌台<br/>WHERE status = SEATED<br/>AND current_order_id IS NULL}
+    J -- 影响 0 行 --> K[40913 / 40914]
+    J -- 影响 1 行 --> L[插入 orders<br/>status = OPEN 金额全 0]
+    L --> M[回写桌台 current_order_id<br/>桌台 ORDERED]
+    M --> N[点餐下单 / 加菜]
+    N --> O[POST /orders/{id}/lines]
+    O --> P{订单 status = OPEN?}
+    P -- 否 --> Q[40919 订单已结账]
+    P -- 是 --> R{菜品在本店可见?<br/>已上架 AND 未估清 AND 未过期}
+    R -- 否 --> S[40916 / 40917 / 40918]
+    R -- 是 --> T[插入 order_lines<br/>固化菜名与单价快照]
+    T --> U[原子累加 orders.gross_fen]
+    U --> V[退菜]
+    V --> W[POST /lines/{id}/return]
+    W --> X[SELECT order_lines FOR UPDATE<br/>锁定该行]
+    X --> Y{退回数量 <= quantity - returned_quantity?}
+    Y -- 否 --> Z[40920 / 40921]
+    Y -- 是 --> AA[累加 returned_quantity<br/>整行退完则 status = RETURNED]
+    AA --> AB[原子扣减 orders.gross_fen<br/>WHERE gross_fen >= amount]
+    AB --> AC[订单金额实时更新]
+
+    style D fill:#ffe0e0
+    style I fill:#ffe0e0
+    style K fill:#ffe0e0
+    style Q fill:#ffe0e0
+    style S fill:#ffe0e0
+    style Z fill:#ffe0e0
+    style AC fill:#e0ffe0

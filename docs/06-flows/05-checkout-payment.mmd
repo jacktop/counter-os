@@ -1,0 +1,59 @@
+%% 组合支付与结账事务
+%% 覆盖 F-031 / F-032 / F-033 / F-034 / F-035 / F-037
+%% 依据 03-implementation-spec.md §3.9 事务边界
+%% 每笔支付独立事务，订单锁定防止并发超收
+flowchart TD
+    A[应收 receivable_fen 已确定] --> B[收银员选择支付方式]
+    B --> C[POST /orders/{id}/payments<br/>携带 Idempotency-Key]
+
+    C --> D{幂等键已存在?}
+    D -- 是 --> E[返回首次支付结果<br/>不重复产生副作用]
+    D -- 否 --> F[事务开始<br/>SELECT orders FOR UPDATE]
+    F --> G{订单 status = OPEN?}
+    G -- 否 --> H[40919 订单已结账]
+    G -- 是 --> I{amount <= receivable - paid?}
+    I -- 否 --> J[40923 支付金额超过应收]
+    I -- 是 --> K{支付方式?}
+
+    K -- CASH --> L[校验 tendered >= amount<br/>change = tendered - amount]
+    K -- WECHAT / ALIPAY --> M[记账模式<br/>不调外部接口<br/>channel_ref 可留空]
+    K -- STORED --> N[条件 UPDATE stored_balance<br/>WHERE balance_fen >= amount]
+    K -- DEBT --> O[需先有审批单<br/>见 06-approval-void]
+
+    L --> P[插入 payments]
+    M --> P
+    N --> N1{影响行数?}
+    N1 -- 0 --> N2[40925 储值余额不足<br/>不回显余额数值]
+    N1 -- 1 --> N3[写 stored_ledger OUT<br/>balance_after 落库] --> P
+    O --> P
+
+    P --> Q[原子累加 orders.paid_fen]
+    Q --> R[写操作日志]
+    R --> S[事务提交]
+    S --> T{paid_fen = receivable_fen?}
+
+    T -- 否 --> U[订单保持 OPEN<br/>继续下一笔支付]
+    U --> B
+    T -- 是 --> V[POST /orders/{id}/settle]
+
+    V --> W[事务开始<br/>锁定订单]
+    W --> X{paid = receivable?}
+    X -- 否 --> Y[40927 尚有未收金额]
+    X -- 是 --> Z[条件 UPDATE orders<br/>SET status = SETTLED<br/>WHERE status = OPEN]
+    Z --> AA[释放桌台<br/>FREE + current_order_id = NULL]
+    AA --> AB[创建小票打印任务]
+    AB --> AC[累计积分<br/>按实收 1 元 = 1 分]
+    AC --> AD[写操作日志]
+    AD --> AE[事务提交]
+    AE --> AF[事务外: 触发打印]
+    AF --> AG{打印成功?}
+    AG -- 否 --> AH[print_jobs 置 FAILED<br/>订单仍为 SETTLED<br/>可重打]
+    AG -- 是 --> AI[print_jobs 置 DONE]
+
+    style E fill:#e0f0ff
+    style H fill:#ffe0e0
+    style J fill:#ffe0e0
+    style N2 fill:#ffe0e0
+    style Y fill:#ffe0e0
+    style AH fill:#fff4e0
+    style AI fill:#e0ffe0

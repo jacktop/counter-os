@@ -1,0 +1,54 @@
+%% 折扣择优与抹零算法
+%% 覆盖 F-028 / F-029
+%% 依据 03-implementation-spec.md §2.3 —— 本图是全包最关键的算法说明
+%% 全部运算使用整数分，禁止浮点
+flowchart TD
+    A[结账: 输入 gross_fen 原价合计] --> B[计算候选 A 会员折扣]
+    A --> C[计算候选 B 满减]
+
+    B --> B1{订单已绑定会员<br/>且折扣率 < 10000?}
+    B1 -- 否 --> B2[候选 A 不存在]
+    B1 -- 是 --> B3["A_fen = floor(<br/>gross_fen × (10000 - rate_bp)<br/>÷ 10000)"]
+    B3 --> B4[A_type = MEMBER]
+
+    C --> C1{在 ACTIVE 规则中筛出<br/>threshold_fen <= gross_fen}
+    C1 -- 无 --> C2[候选 B 不存在]
+    C1 -- 有 --> C3[取 threshold_fen 最大的那条]
+    C3 --> C4[B_fen = reduce_fen]
+    C4 --> C5[B_type = FULL_REDUCTION]
+
+    B2 --> D[择优: 严格互斥 只取一个]
+    B4 --> D
+    C2 --> D
+    C5 --> D
+
+    D --> E{A 与 B 都存在?}
+    E -- 都存在 --> F{比较减免额}
+    F -- A_fen > B_fen --> G[采用 A 会员折扣]
+    F -- A_fen < B_fen --> H[采用 B 满减]
+    F -- A_fen = B_fen --> G
+    E -- 只有 A --> G
+    E -- 只有 B --> H
+    E -- 都不存在 --> I[discount_type = NONE<br/>discount_fen = 0]
+
+    G --> J[discount_fen = A_fen<br/>discount_type = MEMBER]
+    H --> K[discount_fen = B_fen<br/>discount_type = FULL_REDUCTION]
+    I --> L[discount_fen = 0]
+
+    J --> M[抹零: 收银员手动触发]
+    K --> M
+    L --> M
+
+    M --> N{收银员勾选抹零?}
+    N -- 否 --> O[rounding_fen = 0<br/>receivable = gross - discount]
+    N -- 是 --> P["base = gross_fen - discount_fen<br/>rounding_fen = base mod 100<br/>receivable = base - rounding_fen"]
+    P --> Q[rounding_fen 恒在 0-99]
+    O --> R[应收确定]
+    Q --> R
+
+    R --> S[落库: orders<br/>gross / discount_type / discount_fen<br/>rounding_fen / receivable_fen]
+
+    style B2 fill:#f0f0f0
+    style C2 fill:#f0f0f0
+    style I fill:#f0f0f0
+    style S fill:#e0ffe0

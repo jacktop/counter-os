@@ -1,0 +1,70 @@
+# WP-01 · 运行底座
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-01
+title: 运行底座
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-062
+  - F-063
+terminal: web
+depends_on: []
+scope:
+  implement:
+    - 工程骨架：package.json、目录结构、依赖安装
+    - 全量数据库 schema（001_init.sql，含本包尚未用到的全部 26 张表与初始系统配置）
+    - PostgreSQL 连接池单例与事务封装（withTransaction）
+    - 配置读取 data/config.json 与默认值兜底
+    - 统一响应包与错误处理中间件
+    - 全局枚举常量模块
+    - 健康检查接口
+    - 定时任务调度器骨架（node-cron）
+    - 静态托管 dist/ 与前端 SPA 路由回退
+    - scripts/backup.sh、scripts/restore.sh
+  excluded:
+    - 任何业务接口（账号、门店、菜单、订单、支付、会员、报表）
+    - 鉴权与 RBAC 中间件（属 WP-02）
+    - 前端页面（属 WP-02 起各包）
+    - 数据迁移与历史数据导入
+    - 集群、读写分离、负载均衡
+contract:
+  apis:
+    - GET /api/v1/health
+    - POST /api/v1/admin/backup
+  entities:
+    - SystemConfig
+  enums:
+    - TerminalStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-062:
+    - 服务可正常启动并监听配置端口
+    - 配置文件缺失时以默认值启动并输出警告，不崩溃
+    - 健康检查接口在数据库可达时返回 200
+    - 数据库不可达时健康检查返回 503
+    - 启动失败时进程以非零退出码结束并输出中文错误提示
+    - 系统配置项可在运行期读取，挂账上限等参数可调整
+  F-063:
+    - 备份产物包含完整数据库，备份期间服务可继续正常读写
+    - 备份失败时不留下不完整的备份目录
+    - 定时备份每日执行一次，超过保留天数的旧备份被清理
+    - 恢复脚本在服务运行中拒绝执行
+    - 恢复后订单、支付、储值、挂账、积分五类数据均完整且与备份时一致
+    - 系统不存在任何用于恢复数据的 HTTP 接口
+prototype:
+  file: null
+  usage: ignore
+done_when:
+  - 001_init.sql 可重复执行且建出全部 26 张表与全部约束、索引、初始配置
+  - withTransaction 封装正确：异常时回滚，正常时提交，连接必释放
+  - 服务可启动并监听配置端口
+  - 配置文件缺失时以默认值启动并输出警告，不崩溃
+  - 健康检查在数据库可达时返回 200，不可达时返回 503
+  - 备份接口产出的目录含完整 pg_dump 产物
+  - restore.sh 在服务运行时拒绝执行，退出码为 1
+  - 库中不存在任何 UPDATE / DELETE 流水表与日志表的语句

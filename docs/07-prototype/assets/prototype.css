@@ -1,0 +1,239 @@
+/* 标注交接稿原型共用样式 · 收银系统
+ * 档位：reference —— 只约束交互与信息架构，视觉由 Agent 按 Element Plus 重写
+ * 用法：每个原型页 <link rel="stylesheet" href="assets/prototype.css">
+ */
+
+/* ── 标注条 ── */
+.anno {
+  background: #fffbeb;
+  border-left: 4px solid #f59e0b;
+  padding: 10px 14px;
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #78350f;
+  border-radius: 0 4px 4px 0;
+}
+.anno b { color: #92400e; }
+.anno code {
+  background: #fef3c7;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: Consolas, "Microsoft YaHei", monospace;
+  font-size: 12px;
+}
+
+/* ── 数据锚点：把界面元素与事实源编号绑定 ── */
+[data-f] { position: relative; }
+[data-f]::after {
+  content: attr(data-f);
+  position: absolute;
+  top: -9px;
+  right: -4px;
+  background: #6366f1;
+  color: #fff;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: Consolas, monospace;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* ── 角色徽标 ── */
+.role-badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+.role-OWNER        { background: #dbeafe; color: #1e40af; }
+.role-MEMBER_OWNER { background: #fce7f3; color: #9d174d; }
+.role-MANAGER      { background: #dcfce7; color: #166534; }
+.role-CASHIER      { background: #fef3c7; color: #92400e; }
+.role-WAITER       { background: #e0e7ff; color: #3730a3; }
+
+/* ── 布局骨架 ── */
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px; }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  background: #1f2937;
+  color: #fff;
+  margin: -20px -20px 20px;
+}
+.topbar h1 { font-size: 17px; margin: 0; font-weight: 600; }
+.topbar .meta { font-size: 12px; color: #9ca3af; }
+
+.grid { display: grid; gap: 12px; }
+.grid-2 { grid-template-columns: repeat(2, 1fr); }
+.grid-3 { grid-template-columns: repeat(3, 1fr); }
+.grid-4 { grid-template-columns: repeat(4, 1fr); }
+
+.card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+.card h2 { font-size: 14px; margin: 0 0 10px; color: #374151; font-weight: 600; }
+
+/* ── 桌台状态 ── */
+.tbl {
+  border: 2px solid #d1d5db;
+  border-radius: 8px;
+  padding: 12px;
+  text-align: center;
+  background: #f9fafb;
+  min-height: 84px;
+}
+.tbl .no { font-size: 16px; font-weight: 700; color: #111827; }
+.tbl .st { font-size: 12px; margin-top: 4px; }
+.tbl.FREE    { border-color: #d1d5db; background: #f9fafb; }
+.tbl.FREE .st { color: #6b7280; }
+.tbl.SEATED  { border-color: #f59e0b; background: #fffbeb; }
+.tbl.SEATED .st { color: #b45309; }
+.tbl.ORDERED { border-color: #ef4444; background: #fef2f2; }
+.tbl.ORDERED .st { color: #b91c1c; }
+
+/* ── 菜品行 ── */
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  margin-bottom: 8px;
+  background: #fff;
+}
+.item.soldout { background: #f3f4f6; color: #9ca3af; }
+.item .nm { font-size: 14px; font-weight: 500; }
+.item .pr { font-size: 14px; color: #dc2626; font-weight: 600; }
+.item .tag {
+  font-size: 11px;
+  background: #fee2e2;
+  color: #991b1b;
+  padding: 1px 6px;
+  border-radius: 3px;
+  margin-left: 6px;
+}
+.item .tag.seasonal { background: #dcfce7; color: #166534; }
+
+/* ── 金额行 ── */
+.amt-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  font-size: 14px;
+  border-bottom: 1px dashed #e5e7eb;
+}
+.amt-row.total {
+  border-bottom: none;
+  border-top: 2px solid #111827;
+  font-size: 18px;
+  font-weight: 700;
+  padding-top: 10px;
+  margin-top: 4px;
+}
+.amt-row .v { font-family: Consolas, monospace; }
+.amt-row .v.neg { color: #059669; }
+
+/* ── 支付方式 ── */
+.pay-methods { display: flex; gap: 8px; flex-wrap: wrap; }
+.pay {
+  flex: 1;
+  min-width: 90px;
+  border: 2px solid #d1d5db;
+  border-radius: 8px;
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 13px;
+  cursor: pointer;
+  background: #fff;
+}
+.pay.on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.pay .ic { font-size: 20px; display: block; margin-bottom: 4px; }
+
+/* ── 断网横幅 ── */
+.offline {
+  background: #dc2626;
+  color: #fff;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  margin: -20px -20px 16px;
+}
+
+/* ── 按钮 ── */
+.btn {
+  display: inline-block;
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 14px;
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #374151;
+  cursor: pointer;
+}
+.btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
+.btn.danger  { background: #dc2626; border-color: #dc2626; color: #fff; }
+.btn.disabled, .btn:disabled {
+  background: #f3f4f6;
+  border-color: #e5e7eb;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+/* ── 表格 ── */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; }
+th { background: #f9fafb; color: #6b7280; font-weight: 600; font-size: 12px; }
+td.num, th.num { text-align: right; font-family: Consolas, monospace; }
+
+/* ── 表单 ── */
+.field { margin-bottom: 14px; }
+.field label { display: block; font-size: 13px; color: #374151; margin-bottom: 5px; font-weight: 500; }
+.field input, .field select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+.field .hint { font-size: 12px; color: #9ca3af; margin-top: 4px; }
+
+/* ── 手机端预览 ── */
+.phone {
+  width: 375px;
+  border: 8px solid #1f2937;
+  border-radius: 28px;
+  padding: 12px;
+  background: #fff;
+  margin: 0 auto;
+}
+.phone .notch {
+  width: 100px;
+  height: 6px;
+  background: #1f2937;
+  border-radius: 3px;
+  margin: 0 auto 12px;
+}
+
+/* ── 状态条 ── */
+.bar {
+  height: 8px;
+  background: #e5e7eb;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.bar > i { display: block; height: 100%; background: #2563eb; }

@@ -1,0 +1,127 @@
+# WP-07 · 会员、储值与积分
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-07
+title: 会员、储值与积分
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-038
+  - F-039
+  - F-040
+  - F-041
+  - F-042
+  - F-043
+  - F-044
+terminal: web
+depends_on:
+  - WP-06
+scope:
+  implement:
+    - 会员档案 CRUD，创建时同步建储值与挂账余额行
+    - 会员等级与折扣率维护
+    - 会员识别（手机号后 4 位 / 全号 / 会员码）与订单绑定
+    - 储值余额与流水查询（走 WP-02 的隔离中间件）
+    - 积分累计服务（由结账事务调用）
+    - 积分查询与人工调整
+    - 前端：会员管理页、储值流水页、积分页
+  excluded:
+    - 挂账全流程（申请、审批、还款、查询）——属 WP-09，因为挂账的完成形态依赖结账
+    - 储值充值（Q-006 待定，本包只建余额与流水骨架）
+    - 积分兑换与积分抵现（Q-005 明确不做）
+    - 会员卡实体与刷卡设备
+    - 会员营销与优惠券
+    - 会员等级自动升降级
+contract:
+  apis:
+    - GET /api/v1/members
+    - POST /api/v1/members
+    - PATCH /api/v1/members/{id}
+    - GET /api/v1/members/lookup
+    - POST /api/v1/orders/{id}/bind-member
+    - GET /api/v1/member-levels
+    - POST /api/v1/member-levels
+    - PATCH /api/v1/member-levels/{id}
+    - GET /api/v1/members/{id}/points
+    - POST /api/v1/members/{id}/points/adjust
+  entities:
+    - Member
+    - MemberLevel
+    - StoredBalance
+    - StoredLedger
+    - PointLedger
+  enums:
+    - LedgerDirection
+    - StoredRefType
+    - DebtRefType
+    - PointRefType
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-038:
+    - 创建成功后会员可在列表中查到，储值余额与挂账余额均为 0
+    - 重复手机号被拒绝且返回 40929
+    - 创建失败时不留下缺少余额行的会员记录
+    - 会员码由服务端生成且全局唯一
+    - 会员列表与详情不返回任何余额字段给非 MEMBER_OWNER
+    - 停用会员无法用于储值支付
+  F-039:
+    - 全号检索精确匹配到唯一会员
+    - 后 4 位匹配到唯一会员时直接返回该会员
+    - 后 4 位匹配到多个会员时返回候选列表且不自动绑定
+    - 扫码枪扫会员码可直接识别
+    - 识别与绑定的响应中不含储值余额与挂账余额
+    - 订单未结账时可更换绑定会员
+    - 已结账订单不可更换会员
+  F-040:
+    - 折扣率 9500 的等级在结账时产生 95 折优惠
+    - 折扣率 10000 的等级不产生任何优惠
+    - 折扣率超出范围的创建请求被拒绝
+    - 仍有会员归属的等级无法归档
+    - 折扣率变更不影响已结账订单的 discount_fen
+    - 等级维护操作产生操作日志
+  F-041:
+    - MEMBER_OWNER 可查到余额，数值与储值流水汇总结果一致
+    - OWNER 调用返回 40302
+    - MANAGER 与 CASHIER 调用返回 40302
+    - 40302 响应体中不含任何金额字段
+    - 余额恒大于等于 0
+  F-042:
+    - 流水按时间正序排列时 balance_after_fen 逐条连续可核对
+    - 每条流水携带方向、类型、金额、变动后余额、操作人与时间
+    - 系统不存在任何修改或删除储值流水的接口
+    - 非 MEMBER_OWNER 调用返回 40302
+    - 分页 total 与实际条数一致
+  F-043:
+    - 实收 88 元累计 88 积分
+    - 实收 88.60 元累计 88 积分，向下取整
+    - 挂账 50 元的订单结账时只按实收部分累计积分
+    - 挂账 50 元还款成功后补记 50 积分
+    - 同一会员两笔订单同时结账，积分流水 balance_after 逐条连续不重复
+    - 未绑定会员的订单不产生积分流水
+    - 退单后该单已累计的积分被冲减
+  F-044:
+    - 积分余额等于该会员全部积分流水的方向汇总
+    - 人工调整产生一条 ADJUST 类型的流水，记录原因与操作人
+    - 调整后积分不为负
+    - 未填原因的调整被拒绝
+    - 非 MEMBER_OWNER 调用返回 40301
+    - 系统不存在积分兑换或积分抵现的接口
+prototype:
+  file: null
+  usage: ignore
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 创建会员失败时不留下缺少余额行的会员记录
+  - 储值余额等于其全部储值流水的方向汇总
+  - 挂账余额等于其全部挂账流水的方向汇总
+  - 积分余额等于其全部积分流水的方向汇总
+  - 同一会员两笔操作并发时，三张流水的 balance_after 逐条连续不重复
+  - 储值余额、挂账余额、积分余额恒大于等于 0
+  - 余额不足的提示不回显具体金额数值
+  - 非 MEMBER_OWNER 无法通过任何接口取得储值或挂账余额
+  - 识别与绑定的响应中不含储值余额与挂账余额
+  - 库中不存在任何 UPDATE / DELETE 三张流水表的语句

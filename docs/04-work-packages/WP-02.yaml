@@ -1,0 +1,124 @@
+# WP-02 · 账号与权限
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-02
+title: 账号与权限
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-001
+  - F-002
+  - F-003
+  - F-004
+  - F-005
+  - F-006
+  - F-007
+terminal: web
+depends_on:
+  - WP-01
+scope:
+  implement:
+    - 鉴权中间件：JWT 验签 + 每次请求查库校验 status、role、store_id
+    - RBAC 中间件 requireRole(...) 与门店隔离校验
+    - 储值数据隔离中间件 sensitive.js（接口级 + 字段级双防线）
+    - 登录、登出、账号 CRUD、状态变更、角色与门店分配、密码重置与本人改密
+    - 登录失败计数与 15 分钟锁定
+    - 操作日志写入（所有写操作）与查询
+    - 前端：登录页、账号管理页、操作日志页、路由守卫
+  excluded:
+    - 门店档案（属 WP-03）
+    - 会员与储值业务（属 WP-07）
+    - 令牌自动续期与刷新令牌
+    - 单点登录、第三方登录、企业微信集成
+    - 用户自助注册
+    - 细粒度到按钮级的自定义权限配置（权限按角色固定）
+contract:
+  apis:
+    - POST /api/v1/auth/login
+    - POST /api/v1/auth/logout
+    - POST /api/v1/auth/password-change
+    - GET /api/v1/users
+    - POST /api/v1/users
+    - PATCH /api/v1/users/{id}/status
+    - PATCH /api/v1/users/{id}/role
+    - POST /api/v1/users/{id}/password-reset
+    - GET /api/v1/operation-logs
+    - GET /api/v1/members/{id}/stored-balance
+    - GET /api/v1/members/{id}/stored-ledger
+    - GET /api/v1/members/{id}/debt-balance
+    - GET /api/v1/members/{id}/debt-ledger
+  entities:
+    - User
+    - Store
+    - OperationLog
+  enums:
+    - UserRole
+    - UserStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-001:
+    - 创建成功后该账号可立即用于登录
+    - 账号列表中可见新账号，状态为 ACTIVE
+    - 重复 username 被拒绝且返回 40901
+    - 响应体与操作日志中均不出现明文密码与 password_hash
+    - MANAGER 账号未绑定门店时创建被拒绝
+    - 创建操作产生一条操作日志
+  F-002:
+    - 停用后该账号已签发的令牌在下一次请求时立即失效，返回 40101
+    - 停用后该账号无法重新登录，返回 40104
+    - 重新启用后可正常登录
+    - 系统最后一个 ACTIVE 的 OWNER 无法被停用
+    - 停用账号的历史订单与操作日志仍可查询
+  F-003:
+    - 角色变更后该账号的下一次请求即按新角色鉴权，无需重新登录
+    - 变更前已签发的令牌不因角色变更而失效，但权限按新角色判定
+    - 账号从 CASHIER 升为 MANAGER 后可立即审批退单
+    - 账号从 MANAGER 降为 CASHIER 后其审批接口立即返回 40301
+    - 权限矩阵与实际鉴权行为完全一致，无越权路径
+  F-004:
+    - 登录成功返回 token、expires_in 与当前用户信息（含 role 与 store_id）
+    - 账号不存在与密码错误返回完全相同的错误码与文案
+    - 连续 5 次失败后第 6 次即使密码正确也返回 40105
+    - 锁定到期后使用正确密码可正常登录，失败计数清零
+    - 登出后客户端携带旧令牌请求受保护接口返回 40101
+    - 登录成功与登录失败均产生操作日志
+  F-005:
+    - OWNER 重置后该账号旧密码立即失效，新密码可登录
+    - 本人修改必须校验原密码，原密码错误时拒绝
+    - 重置后该账号的登录失败计数与锁定状态被清空
+    - 新密码与旧密码相同时拒绝并提示
+    - 响应体与操作日志中均不出现明文密码
+  F-006:
+    - 所有写操作（增删改、审批、结账、登录、导出）均产生一条日志
+    - 日志包含操作人、动作、目标类型与标识、发生时间、来源 IP
+    - 系统不存在任何删除或修改日志的接口
+    - MANAGER 查询时只能看到本门店的日志
+    - 日志内容中检索不到 password_hash、储值余额、挂账余额
+    - 分页 total 与实际条数一致，默认按 created_at 倒序
+  F-007:
+    - OWNER 调用储值余额接口返回 40302，响应体中不出现任何金额
+    - MANAGER 与 CASHIER 调用储值流水接口返回 40302
+    - MEMBER_OWNER 调用同一接口可正常取得数据
+    - 非 MEMBER_OWNER 拿到的会员详情响应中不含 balance_fen 与 debt_balance_fen 字段（是字段缺失，不是 null）
+    - 收银员发起储值支付时，余额不足的提示只说明差额不足，不回显当前余额数值
+    - MANAGER 审批挂账申请时，看不到该会员的累计挂账余额
+    - 营业报表中的「储值抵扣合计」属于营业数据，OWNER 可见；这与会员储值余额是两回事，不受本功能限制
+prototype:
+  file: 07-prototype/login.html
+  usage: reference
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 停用账号后其已签发令牌在下一次请求即返回 40101
+  - 角色变更后下一次请求即按新角色鉴权，无需重新登录
+  - 账号不存在与密码错误返回完全相同的错误码与文案
+  - 连续 5 次失败后锁定 15 分钟，锁定期间正确密码亦被拒绝
+  - 系统最后一个 ACTIVE 的 OWNER 无法被停用或降级
+  - 任何接口响应中均不出现 password_hash
+  - 非 MEMBER_OWNER 调用四个储值接口一律返回 40302 且响应体不含任何金额
+  - 非 MEMBER_OWNER 拿到的会员对象中 balance_fen 与 debt_balance_fen 键不存在（不是 null）
+  - MANAGER 无法访问其他门店的任何资源
+  - 不存在任何删除或修改 operation_log 的接口

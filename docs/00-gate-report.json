@@ -1,0 +1,90 @@
+{
+  "prd_version": "2026-12-21-001",
+  "gate": "PASSED",
+  "checked_at": "2026-12-21",
+  "checks": [
+    {
+      "id": "G1",
+      "name": "阻塞性待确认事项",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": [],
+      "note": "另有 11 条未决待确认（均非阻塞、已给出可推翻的默认取值），1 条已由用户确认并锁定。见 08-PRD-评审版.md 第七章。"
+    },
+    {
+      "id": "G2",
+      "name": "候选态与墓碑态功能",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G3",
+      "name": "缺验收标准的功能",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G4",
+      "name": "活跃功能数",
+      "value": 64,
+      "threshold": 120,
+      "pass": true
+    },
+    {
+      "id": "G5",
+      "name": "关键流程图源码缺失",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": [],
+      "note": "本交付包直接给 Mermaid 源码而非渲染图，故 G5 由「渲染状态」调整为「源码齐备」。"
+    },
+    {
+      "id": "G6",
+      "name": "编号异常",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G7",
+      "name": "缺异常处理的功能",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G8",
+      "name": "缺并发声明的功能",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G9",
+      "name": "标注原型缺失",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "G10",
+      "name": "储值隔离验收缺失",
+      "value": 0,
+      "threshold": 0,
+      "pass": true,
+      "detail": [],
+      "note": "储值相关功能必须包含 MEMBER_OWNER 可见性与 40302 拒绝的验收标准。"
+    }
+  ],
+  "next_action": "可进入工作包实施"
+}

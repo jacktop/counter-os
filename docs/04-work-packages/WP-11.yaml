@@ -1,0 +1,97 @@
+# WP-11 · 报表与日末对账
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-11
+title: 报表与日末对账
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-056
+  - F-057
+  - F-058
+  - F-059
+terminal: web
+depends_on:
+  - WP-10
+scope:
+  implement:
+    - 日末自动对账定时任务：按门店营业日生成日结单
+    - 日结单汇总：订单数、退单数、原价、优惠、抹零、应收、各支付方式、挂账、退单冲正
+    - 日结单确认与差异处理
+    - 门店营业报表：营业额、订单数、客单价、支付方式构成（实时聚合）
+    - 多门店汇总报表：按营业额降序
+    - 前端：营业报表页、日结单页（响应式，适配手机）
+  excluded:
+    - 报表导出（Q-009 待定，本包不做导出）
+    - 图表与可视化（只做表格）
+    - 自定义报表与自定义维度
+    - 报表定时推送与邮件
+    - 同比环比与趋势分析
+    - 收银员个人业绩统计
+contract:
+  apis:
+    - GET /api/v1/settlements
+    - GET /api/v1/settlements/{id}
+    - POST /api/v1/settlements/{id}/confirm
+    - GET /api/v1/reports/daily
+    - GET /api/v1/reports/stores
+  entities:
+    - DailySettlement
+    - Order
+    - Payment
+    - Store
+    - Shift
+  enums:
+    - SettlementStatus
+    - OrderStatus
+    - PayMethod
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-056:
+    - 日结单的各支付方式合计等于当日全部 SUCCESS 支付记录的分方式汇总
+    - 日结单的应收合计等于当日全部 SETTLED 订单的 receivable_fen 之和
+    - 退单数量与冲正金额单独统计，不混入实收
+    - 一个营业日只生成一张日结单，重复执行不产生第二张
+    - 自动生成的日结单状态为 AUTO，需人工确认
+    - 生成任务失败时门店仍可继续营业
+    - 营业日按门店切分时刻划分，不是自然日
+  F-057:
+    - 确认后日结单状态为 CONFIRMED 或 ADJUSTED，不可再修改
+    - 存在差异时未填处理说明的确认被拒绝
+    - 差异处理不修改任何原始订单与支付记录
+    - 重复确认不产生第二次状态变更
+    - 确认记录了操作人与时间
+    - 收银员无法确认日结单
+  F-058:
+    - 报表中的营业额等于该范围内全部 SETTLED 订单的 receivable_fen 之和
+    - 支付方式构成等于该范围内各方式 SUCCESS 支付记录的汇总
+    - 客单价等于营业额除以订单数，订单数为 0 时显示为 0 而非报错
+    - 退单数量与金额单独列出，不计入营业额
+    - MANAGER 只能查到本门店数据
+    - 报表在手机浏览器上可正常展示，宽度自适应
+    - 报表中的储值抵扣金额可见，但不含任何会员储值余额
+  F-059:
+    - 汇总行的各门店金额之和等于全部门店营业额合计
+    - 包含每个门店的订单数、营业额、客单价与支付方式构成
+    - MANAGER 调用返回 40301
+    - 结果按营业额降序排列
+    - 手机浏览器上可正常展示
+prototype:
+  file: 07-prototype/report.html
+  usage: reference
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 日结单各支付方式合计等于当日全部 SUCCESS 支付记录的分方式汇总
+  - 日结单应收合计等于当日全部 SETTLED 订单的 receivable_fen 之和
+  - 退单数量与冲正金额单独统计，不混入实收
+  - 一个营业日只生成一张日结单，重复执行不产生第二张
+  - 营业日按门店切分时刻划分，不是自然日
+  - 报表营业额等于该范围内全部 SETTLED 订单的 receivable_fen 之和
+  - 客单价在订单数为 0 时显示为 0 而非报错
+  - MANAGER 只能查到本门店数据，CASHIER 无报表权限
+  - 报表在手机浏览器上可正常展示，宽度自适应
+  - 报表中的储值抵扣金额可见，但不含任何会员储值余额

@@ -1,0 +1,503 @@
+{
+  "entities": [
+    {
+      "id": "E-001", "name": "账号", "table": "users", "kind": "账号", "status": "active",
+      "desc": "登录身份、角色、所属门店、状态与登录锁定信息",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true, "constraint": "主键自增" },
+        { "name": "username", "type": "string", "required": true, "constraint": "4-20 位，字母/数字/下划线，全局唯一，创建后不可修改" },
+        { "name": "password_hash", "type": "string", "required": true, "constraint": "bcrypt cost=10，任何接口不得返回" },
+        { "name": "display_name", "type": "string", "required": true, "constraint": "1-30 位" },
+        { "name": "role", "type": "enum", "required": true, "constraint": "UserRole 取值之一" },
+        { "name": "store_id", "type": "integer", "required": false, "constraint": "MANAGER/CASHIER/WAITER 必填且指向唯一门店；OWNER/MEMBER_OWNER 为 NULL 表示全门店" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / DISABLED" },
+        { "name": "fail_count", "type": "integer", "required": true, "constraint": "默认 0，连续登录失败计数" },
+        { "name": "locked_until", "type": "datetime", "required": false, "constraint": "锁定到期时间，可空" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1", "note": "门店归属；OWNER 与 MEMBER_OWNER 不绑定门店" }
+      ]
+    },
+    {
+      "id": "E-002", "name": "门店", "table": "stores", "kind": "主数据", "status": "active",
+      "desc": "连锁门店档案，含营业状态与日结配置",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "code", "type": "string", "required": true, "constraint": "2-20 位，全局唯一，不可修改" },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-50 位" },
+        { "name": "address", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "phone", "type": "string", "required": false, "constraint": "0-20 位" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / CLOSED" },
+        { "name": "business_day_cutoff", "type": "string", "required": true, "constraint": "营业日切分时刻，格式 HH:mm，默认 03:00" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-003", "name": "桌台", "table": "dining_tables", "kind": "主数据", "status": "active",
+      "desc": "门店桌台档案与实时占用状态",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "area", "type": "string", "required": false, "constraint": "0-20 位，如「大厅」「包间」" },
+        { "name": "table_no", "type": "string", "required": true, "constraint": "1-20 位，同门店内唯一" },
+        { "name": "seat_count", "type": "integer", "required": true, "constraint": "≥1" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "TableStatus：FREE / SEATED / ORDERED" },
+        { "name": "current_order_id", "type": "integer", "required": false, "constraint": "占用中的订单，可空" },
+        { "name": "seated_at", "type": "datetime", "required": false, "constraint": "带位时间，可空" },
+        { "name": "guest_count", "type": "integer", "required": false, "constraint": "带位登记人数，可空" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" },
+        { "to": "E-008", "type": "1:1", "note": "占用时指向唯一未结订单" }
+      ]
+    },
+    {
+      "id": "E-004", "name": "菜品分类", "table": "menu_categories", "kind": "主数据", "status": "active",
+      "desc": "菜品分类与排序",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-30 位，全局唯一" },
+        { "name": "sort_order", "type": "integer", "required": true, "constraint": "默认 0，升序排列" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / ARCHIVED" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-005", "name": "菜品", "table": "menu_items", "kind": "主数据", "status": "active",
+      "desc": "菜品主数据，含价格与时令有效期",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "category_id", "type": "integer", "required": true },
+        { "name": "code", "type": "string", "required": true, "constraint": "2-20 位，全局唯一，不可修改" },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-50 位" },
+        { "name": "unit", "type": "string", "required": true, "constraint": "1-10 位，如「份」「例」" },
+        { "name": "price_fen", "type": "money", "required": true, "constraint": "整数，单位分，>0" },
+        { "name": "is_seasonal", "type": "boolean", "required": true, "constraint": "是否时令菜" },
+        { "name": "seasonal_from", "type": "date", "required": false, "constraint": "时令生效起日，可空；is_seasonal=true 时必填" },
+        { "name": "seasonal_to", "type": "date", "required": false, "constraint": "时令生效止日（含当日），可空；is_seasonal=true 时必填" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / ARCHIVED" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-004", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-006", "name": "做法与忌口选项", "table": "item_options", "kind": "主数据", "status": "active",
+      "desc": "可复用的做法与忌口标签，供点餐时勾选",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "item_id", "type": "integer", "required": false, "constraint": "绑定到指定菜品；为 NULL 表示全店通用" },
+        { "name": "option_type", "type": "enum", "required": true, "constraint": "COOKING 做法 / AVOID 忌口" },
+        { "name": "label", "type": "string", "required": true, "constraint": "1-20 位，如「少辣」「不要香菜」" },
+        { "name": "sort_order", "type": "integer", "required": true, "constraint": "默认 0" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / ARCHIVED" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-005", "type": "n:1", "note": "可空，为空表示通用选项" }
+      ]
+    },
+    {
+      "id": "E-007", "name": "门店菜品状态", "table": "store_items", "kind": "主数据", "status": "active",
+      "desc": "菜品在具体门店的上架与估清状态，是前厅点餐可见性的唯一依据",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "item_id", "type": "integer", "required": true },
+        { "name": "listed", "type": "boolean", "required": true, "constraint": "是否在本店上架" },
+        { "name": "sold_out", "type": "boolean", "required": true, "constraint": "是否估清；估清后前厅不可点" },
+        { "name": "sold_out_reason", "type": "string", "required": false, "constraint": "0-100 位" },
+        { "name": "sold_out_at", "type": "datetime", "required": false },
+        { "name": "updated_by", "type": "integer", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" },
+        { "to": "E-005", "type": "n:1" },
+        { "to": "E-001", "type": "n:1", "note": "最近一次修改人" }
+      ]
+    },
+    {
+      "id": "E-008", "name": "订单", "table": "orders", "kind": "单据", "status": "active",
+      "desc": "订单主表，承载金额构成与状态",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "order_no", "type": "string", "required": true, "constraint": "格式 ORD-YYYYMMDD-NNNN，同门店内唯一" },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "table_id", "type": "integer", "required": false, "constraint": "堂食必填；外带为 NULL" },
+        { "name": "member_id", "type": "integer", "required": false, "constraint": "结账时绑定的会员，可空" },
+        { "name": "shift_id", "type": "integer", "required": true, "constraint": "所属班次" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "OrderStatus：OPEN / SETTLED / VOIDED" },
+        { "name": "guest_count", "type": "integer", "required": false, "constraint": "带位登记人数" },
+        { "name": "gross_fen", "type": "money", "required": true, "constraint": "原价合计，单位分，≥0" },
+        { "name": "discount_type", "type": "enum", "required": true, "constraint": "DiscountType：NONE / MEMBER / FULL_REDUCTION" },
+        { "name": "discount_fen", "type": "money", "required": true, "constraint": "优惠减免金额，单位分，≥0" },
+        { "name": "rounding_fen", "type": "money", "required": true, "constraint": "抹零金额，单位分，0-99" },
+        { "name": "receivable_fen", "type": "money", "required": true, "constraint": "应收 = gross - discount - rounding，≥0" },
+        { "name": "paid_fen", "type": "money", "required": true, "constraint": "已收合计，单位分，≥0；未结账时为 0" },
+        { "name": "debt_fen", "type": "money", "required": true, "constraint": "本单挂账金额，单位分，≥0" },
+        { "name": "opened_by", "type": "integer", "required": true },
+        { "name": "settled_by", "type": "integer", "required": false },
+        { "name": "settled_at", "type": "datetime", "required": false },
+        { "name": "voided_by", "type": "integer", "required": false },
+        { "name": "voided_at", "type": "datetime", "required": false },
+        { "name": "void_reason", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "idempotency_key", "type": "string", "required": false, "constraint": "结账幂等键，UNIQUE" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" },
+        { "to": "E-003", "type": "n:1", "note": "可空，外带无桌台" },
+        { "to": "E-011", "type": "n:1", "note": "可空，非会员单" },
+        { "to": "E-020", "type": "n:1" },
+        { "to": "E-009", "type": "1:n" },
+        { "to": "E-010", "type": "1:n" }
+      ]
+    },
+    {
+      "id": "E-009", "name": "订单明细", "table": "order_lines", "kind": "单据", "status": "active",
+      "desc": "订单菜品行，含做法忌口备注与出品状态",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "order_id", "type": "integer", "required": true },
+        { "name": "item_id", "type": "integer", "required": true },
+        { "name": "item_name_snapshot", "type": "string", "required": true, "constraint": "下单时的菜名快照，1-50 位" },
+        { "name": "unit_price_fen", "type": "money", "required": true, "constraint": "下单时的单价快照，单位分" },
+        { "name": "quantity", "type": "integer", "required": true, "constraint": "≥1" },
+        { "name": "line_amount_fen", "type": "money", "required": true, "constraint": "= unit_price_fen × quantity" },
+        { "name": "cooking_note", "type": "string", "required": false, "constraint": "0-100 位，做法备注" },
+        { "name": "avoid_note", "type": "string", "required": false, "constraint": "0-100 位，忌口备注" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "OrderLineStatus：ACTIVE / RETURNED" },
+        { "name": "returned_quantity", "type": "integer", "required": true, "constraint": "默认 0，≤ quantity" },
+        { "name": "returned_reason", "type": "string", "required": false, "constraint": "0-100 位" },
+        { "name": "returned_by", "type": "integer", "required": false },
+        { "name": "returned_at", "type": "datetime", "required": false },
+        { "name": "kitchen_printed", "type": "boolean", "required": true, "constraint": "默认 false，是否已打印后厨单" },
+        { "name": "created_by", "type": "integer", "required": true },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-008", "type": "n:1" },
+        { "to": "E-005", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-010", "name": "支付记录", "table": "payments", "kind": "单据", "status": "active",
+      "desc": "订单的每一笔支付，组合支付时一单多行",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "order_id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "shift_id", "type": "integer", "required": true },
+        { "name": "method", "type": "enum", "required": true, "constraint": "PayMethod：CASH / WECHAT / ALIPAY / STORED / DEBT" },
+        { "name": "amount_fen", "type": "money", "required": true, "constraint": "单位分，>0" },
+        { "name": "tendered_fen", "type": "money", "required": false, "constraint": "现金实收，仅 CASH 有值" },
+        { "name": "change_fen", "type": "money", "required": false, "constraint": "现金找零，仅 CASH 有值" },
+        { "name": "channel_ref", "type": "string", "required": false, "constraint": "0-64 位，微信/支付宝的商户单号；一期为手工录入或留空" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "PayStatus：SUCCESS / REFUNDED" },
+        { "name": "refunded_fen", "type": "money", "required": true, "constraint": "默认 0，退单冲正金额" },
+        { "name": "refund_note", "type": "string", "required": false, "constraint": "0-200 位，线下退款凭证说明" },
+        { "name": "idempotency_key", "type": "string", "required": false, "constraint": "UNIQUE" },
+        { "name": "created_by", "type": "integer", "required": true },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-008", "type": "n:1" },
+        { "to": "E-020", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-011", "name": "会员", "table": "members", "kind": "主数据", "status": "active",
+      "desc": "会员档案，不含储值与挂账余额（余额在独立表中，便于权限隔离）",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "member_code", "type": "string", "required": true, "constraint": "会员码，8-20 位，全局唯一，扫码枪可扫" },
+        { "name": "phone", "type": "string", "required": true, "constraint": "11 位手机号，全局唯一" },
+        { "name": "name", "type": "string", "required": false, "constraint": "0-30 位" },
+        { "name": "level_id", "type": "integer", "required": true },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / DISABLED" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-012", "type": "n:1" },
+        { "to": "E-013", "type": "1:1", "note": "储值余额，独立表" },
+        { "to": "E-015", "type": "1:1", "note": "挂账余额，独立表" }
+      ]
+    },
+    {
+      "id": "E-012", "name": "会员等级", "table": "member_levels", "kind": "配置", "status": "active",
+      "desc": "会员等级与对应折扣率",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-20 位，全局唯一" },
+        { "name": "discount_rate_bp", "type": "integer", "required": true, "constraint": "折扣率，基点，1000-10000；9500 表示 95 折，10000 表示无折扣" },
+        { "name": "sort_order", "type": "integer", "required": true, "constraint": "默认 0" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / ARCHIVED" },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-013", "name": "储值余额", "table": "stored_balance", "kind": "记录", "status": "active",
+      "desc": "会员储值余额，派生数据，可由储值流水重建",
+      "fields": [
+        { "name": "member_id", "type": "integer", "required": true, "constraint": "主键，指向 members.id" },
+        { "name": "balance_fen", "type": "money", "required": true, "constraint": "单位分，恒 ≥0，由 CHECK 约束兜底" },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-011", "type": "1:1" }
+      ]
+    },
+    {
+      "id": "E-014", "name": "储值流水", "table": "stored_ledger", "kind": "记录", "status": "active",
+      "desc": "储值余额的只追加变动记录",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "member_id", "type": "integer", "required": true },
+        { "name": "direction", "type": "enum", "required": true, "constraint": "LedgerDirection：IN / OUT" },
+        { "name": "ref_type", "type": "enum", "required": true, "constraint": "StoredRefType：RECHARGE / CONSUME / REFUND / ADJUST" },
+        { "name": "ref_id", "type": "integer", "required": false, "constraint": "关联单据标识，可空" },
+        { "name": "amount_fen", "type": "money", "required": true, "constraint": "单位分，>0" },
+        { "name": "balance_after_fen", "type": "money", "required": true, "constraint": "变动后余额，≥0" },
+        { "name": "operator_id", "type": "integer", "required": true },
+        { "name": "remark", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-011", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-015", "name": "挂账余额", "table": "debt_balance", "kind": "记录", "status": "active",
+      "desc": "会员挂账余额，派生数据，可由挂账流水重建",
+      "fields": [
+        { "name": "member_id", "type": "integer", "required": true, "constraint": "主键，指向 members.id" },
+        { "name": "balance_fen", "type": "money", "required": true, "constraint": "单位分，恒 ≥0" },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-011", "type": "1:1" }
+      ]
+    },
+    {
+      "id": "E-016", "name": "挂账流水", "table": "debt_ledger", "kind": "记录", "status": "active",
+      "desc": "挂账余额的只追加变动记录",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "member_id", "type": "integer", "required": true },
+        { "name": "direction", "type": "enum", "required": true, "constraint": "LedgerDirection：IN 新增挂账 / OUT 还款冲减" },
+        { "name": "ref_type", "type": "enum", "required": true, "constraint": "DebtRefType：ORDER / REPAYMENT / VOID" },
+        { "name": "ref_id", "type": "integer", "required": false },
+        { "name": "amount_fen", "type": "money", "required": true, "constraint": "单位分，>0" },
+        { "name": "balance_after_fen", "type": "money", "required": true, "constraint": "变动后余额，≥0" },
+        { "name": "approval_id", "type": "integer", "required": false, "constraint": "新增挂账时必填，指向审批单" },
+        { "name": "operator_id", "type": "integer", "required": true },
+        { "name": "remark", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-011", "type": "n:1" },
+        { "to": "E-019", "type": "n:1", "note": "新增挂账必须关联审批单" }
+      ]
+    },
+    {
+      "id": "E-017", "name": "积分流水", "table": "point_ledger", "kind": "记录", "status": "active",
+      "desc": "会员积分的只追加变动记录",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "member_id", "type": "integer", "required": true },
+        { "name": "direction", "type": "enum", "required": true, "constraint": "LedgerDirection：IN / OUT" },
+        { "name": "ref_type", "type": "enum", "required": true, "constraint": "PointRefType：ORDER / DEBT_REPAY / ADJUST / VOID" },
+        { "name": "ref_id", "type": "integer", "required": false },
+        { "name": "points", "type": "integer", "required": true, "constraint": ">0" },
+        { "name": "balance_after", "type": "integer", "required": true, "constraint": "变动后积分，≥0" },
+        { "name": "operator_id", "type": "integer", "required": true },
+        { "name": "remark", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-011", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-018", "name": "满减规则", "table": "full_reduction_rules", "kind": "配置", "status": "active",
+      "desc": "整单满减规则，同一时刻至多一条生效",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-50 位，如「满 100 减 10」" },
+        { "name": "threshold_fen", "type": "money", "required": true, "constraint": "门槛金额，单位分，>0" },
+        { "name": "reduce_fen", "type": "money", "required": true, "constraint": "减免金额，单位分，>0 且 < threshold_fen" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ACTIVE / ARCHIVED" },
+        { "name": "created_by", "type": "integer", "required": true },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-019", "name": "审批单", "table": "approvals", "kind": "单据", "status": "active",
+      "desc": "退单、订单重开、储值不足挂账三类审批的统一载体",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "approval_no", "type": "string", "required": true, "constraint": "格式 APV-YYYYMMDD-NNNN，全局唯一" },
+        { "name": "type", "type": "enum", "required": true, "constraint": "ApprovalType：VOID_ORDER / REOPEN_ORDER / DEBT" },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "target_id", "type": "integer", "required": true, "constraint": "VOID_ORDER/REOPEN_ORDER 指向 orders.id；DEBT 指向 orders.id" },
+        { "name": "payload_json", "type": "string", "required": false, "constraint": "申请附带数据，如挂账金额；仅内部使用" },
+        { "name": "reason", "type": "string", "required": true, "constraint": "1-200 位，申请原因" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ApprovalStatus：PENDING / APPROVED / REJECTED" },
+        { "name": "requested_by", "type": "integer", "required": true },
+        { "name": "requested_at", "type": "datetime", "required": true },
+        { "name": "reviewed_by", "type": "integer", "required": false },
+        { "name": "reviewed_at", "type": "datetime", "required": false },
+        { "name": "review_comment", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "idempotency_key", "type": "string", "required": false, "constraint": "UNIQUE" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-008", "type": "n:1" },
+        { "to": "E-002", "type": "n:1" },
+        { "to": "E-001", "type": "n:1", "note": "申请人与审批人必须为不同账号" }
+      ]
+    },
+    {
+      "id": "E-020", "name": "班次", "table": "shifts", "kind": "单据", "status": "active",
+      "desc": "收银班次，交班与对账的最小单元",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "shift_no", "type": "string", "required": true, "constraint": "格式 SHF-YYYYMMDD-NNN，同门店内唯一" },
+        { "name": "business_date", "type": "date", "required": true, "constraint": "营业日，按门店 business_day_cutoff 切分" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "ShiftStatus：OPEN / CLOSED" },
+        { "name": "opened_by", "type": "integer", "required": true },
+        { "name": "opened_at", "type": "datetime", "required": true },
+        { "name": "opening_cash_fen", "type": "money", "required": true, "constraint": "开班备用金，单位分，≥0" },
+        { "name": "closed_by", "type": "integer", "required": false },
+        { "name": "closed_at", "type": "datetime", "required": false },
+        { "name": "closing_cash_fen", "type": "money", "required": false, "constraint": "交班实盘现金，单位分" },
+        { "name": "expected_cash_fen", "type": "money", "required": false, "constraint": "系统应有现金，单位分" },
+        { "name": "cash_diff_fen", "type": "money", "required": false, "constraint": "现金差异 = 实盘 - 应有，可为负" },
+        { "name": "diff_reason", "type": "string", "required": false, "constraint": "0-200 位，差异说明" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" },
+        { "to": "E-008", "type": "1:n" }
+      ]
+    },
+    {
+      "id": "E-021", "name": "日结单", "table": "daily_settlements", "kind": "单据", "status": "active",
+      "desc": "门店营业日的自动对账结果",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "business_date", "type": "date", "required": true, "constraint": "同门店内唯一" },
+        { "name": "order_count", "type": "integer", "required": true, "constraint": "已结订单数，≥0" },
+        { "name": "void_count", "type": "integer", "required": true, "constraint": "退单数，≥0" },
+        { "name": "gross_fen", "type": "money", "required": true, "constraint": "原价合计" },
+        { "name": "discount_fen", "type": "money", "required": true, "constraint": "优惠合计" },
+        { "name": "rounding_fen", "type": "money", "required": true, "constraint": "抹零合计" },
+        { "name": "receivable_fen", "type": "money", "required": true, "constraint": "应收合计" },
+        { "name": "cash_fen", "type": "money", "required": true, "constraint": "现金实收合计" },
+        { "name": "wechat_fen", "type": "money", "required": true, "constraint": "微信实收合计" },
+        { "name": "alipay_fen", "type": "money", "required": true, "constraint": "支付宝实收合计" },
+        { "name": "stored_fen", "type": "money", "required": true, "constraint": "储值抵扣合计" },
+        { "name": "debt_fen", "type": "money", "required": true, "constraint": "新增挂账合计" },
+        { "name": "refund_fen", "type": "money", "required": true, "constraint": "退单冲正合计" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "SettlementStatus：AUTO / CONFIRMED / ADJUSTED" },
+        { "name": "generated_at", "type": "datetime", "required": true },
+        { "name": "confirmed_by", "type": "integer", "required": false },
+        { "name": "confirmed_at", "type": "datetime", "required": false },
+        { "name": "adjust_note", "type": "string", "required": false, "constraint": "0-200 位，差异处理说明" }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-022", "name": "菜单版本", "table": "menu_versions", "kind": "记录", "status": "active",
+      "desc": "每门店一份菜单版本号，前厅据此判断本地缓存是否过期",
+      "fields": [
+        { "name": "store_id", "type": "integer", "required": true, "constraint": "主键" },
+        { "name": "version", "type": "integer", "required": true, "constraint": "单调递增，≥1" },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "1:1" }
+      ]
+    },
+    {
+      "id": "E-023", "name": "打印任务", "table": "print_jobs", "kind": "记录", "status": "active",
+      "desc": "小票与后厨单的打印任务，用于重打与失败排查",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "order_id", "type": "integer", "required": true },
+        { "name": "job_type", "type": "enum", "required": true, "constraint": "PrintJobType：RECEIPT / KITCHEN / SHIFT" },
+        { "name": "payload_json", "type": "string", "required": true, "constraint": "打印内容快照" },
+        { "name": "status", "type": "enum", "required": true, "constraint": "PrintStatus：PENDING / DONE / FAILED" },
+        { "name": "print_count", "type": "integer", "required": true, "constraint": "默认 0，重打时递增" },
+        { "name": "fail_reason", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "requested_by", "type": "integer", "required": true },
+        { "name": "created_at", "type": "datetime", "required": true },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-008", "type": "n:1" }
+      ]
+    },
+    {
+      "id": "E-024", "name": "操作日志", "table": "operation_log", "kind": "日志", "status": "active",
+      "desc": "只追加的审计记录",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "user_id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": false, "constraint": "跨店操作可空" },
+        { "name": "action", "type": "string", "required": true, "constraint": "动作标识，如 order.settle" },
+        { "name": "target_type", "type": "string", "required": true, "constraint": "如 order / member / menu_item" },
+        { "name": "target_id", "type": "string", "required": false },
+        { "name": "detail_json", "type": "string", "required": false, "constraint": "不得包含 password_hash、储值余额、挂账余额" },
+        { "name": "ip", "type": "string", "required": false },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-025", "name": "系统配置", "table": "system_config", "kind": "配置", "status": "active",
+      "desc": "全局可调参数",
+      "fields": [
+        { "name": "key", "type": "string", "required": true, "constraint": "主键，如 debt.limit_fen" },
+        { "name": "value", "type": "string", "required": true },
+        { "name": "desc", "type": "string", "required": false, "constraint": "0-200 位" },
+        { "name": "updated_by", "type": "integer", "required": false },
+        { "name": "updated_at", "type": "datetime", "required": true }
+      ]
+    },
+    {
+      "id": "E-026", "name": "收银终端", "table": "terminals", "kind": "记录", "status": "active",
+      "desc": "门店收银机登记与在线状态，用于断网检测与打印路由",
+      "fields": [
+        { "name": "id", "type": "integer", "required": true },
+        { "name": "store_id", "type": "integer", "required": true },
+        { "name": "terminal_code", "type": "string", "required": true, "constraint": "终端编号，同门店内唯一" },
+        { "name": "name", "type": "string", "required": true, "constraint": "1-30 位" },
+        { "name": "printer_name", "type": "string", "required": false, "constraint": "0-100 位，操作系统打印机名" },
+        { "name": "last_heartbeat_at", "type": "datetime", "required": false },
+        { "name": "status", "type": "enum", "required": true, "constraint": "TerminalStatus：ONLINE / OFFLINE" },
+        { "name": "created_at", "type": "datetime", "required": true }
+      ],
+      "relations": [
+        { "to": "E-002", "type": "n:1" }
+      ]
+    }
+  ]
+}

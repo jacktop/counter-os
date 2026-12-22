@@ -1,0 +1,72 @@
+# WP-05 · 交班与对账（班次部分）
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-05
+title: 交班与对账（班次部分）
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-054
+  - F-055
+terminal: web
+depends_on:
+  - WP-04
+scope:
+  implement:
+    - 班次开启与备用金登记，同门店仅一个 OPEN 班次
+    - 营业日按门店 business_day_cutoff 计算
+    - 交班：锁定班次、校验无未结订单、汇总现金收退、计算应有现金与差异
+    - 交班单查询（各支付方式明细汇总）
+    - 前端：开班页、交班页、交班单详情页
+  excluded:
+    - 日末自动对账与日结单（属 WP-11）
+    - 订单与支付（属 WP-06、WP-08）——本包只建班次骨架，交班汇总逻辑在 WP-08 完成后才有真实数据
+    - 排班与考勤
+    - 多收银员同班次协作
+    - 班次中途交接
+contract:
+  apis:
+    - POST /api/v1/shifts/open
+    - POST /api/v1/shifts/{id}/close
+    - GET /api/v1/shifts
+    - GET /api/v1/shifts/{id}
+  entities:
+    - Shift
+    - Store
+    - Payment
+    - Order
+  enums:
+    - ShiftStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-054:
+    - 开班成功后本门店可正常开台点餐结账
+    - 同门店重复开班被拒绝且返回 40941
+    - 两个收银员同时开班只成功一个
+    - 备用金记录在班次上并计入交班应有现金
+    - 班次归属的营业日按门店切分时刻计算，不是自然日
+    - 开班操作产生操作日志
+  F-055:
+    - 交班后班次状态为 CLOSED，本班次无法再开台结账
+    - 应有现金等于备用金加本班次现金实收减现金退款
+    - 实盘与应有不一致时差异被记录且必须填写说明
+    - 本班次仍有未结账订单时交班被拒绝
+    - 重复交班不产生两份交班记录
+    - 交班结果可在交班单中查到各支付方式的明细汇总
+prototype:
+  file: null
+  usage: ignore
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 同门店重复开班被拒绝且返回 40941
+  - 两个收银员同时开班只成功一个
+  - 班次归属营业日按门店切分时刻计算，不是自然日
+  - 交班后班次状态为 CLOSED，本班次无法再开台结账
+  - 应有现金等于备用金加本班次现金实收减现金退款
+  - 存在差异时未填说明的交班被拒绝
+  - 本班次仍有未结账订单时交班被拒绝
+  - 重复交班不产生两份交班记录

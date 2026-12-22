@@ -1,0 +1,69 @@
+%% 挂账与退单审批及资金冲正
+%% 覆盖 F-045 / F-046 / F-048 / F-049 / F-050 / F-052
+%% 依据 03-implementation-spec.md §3.9 与 F-052 审批权限规则
+flowchart TD
+    subgraph 挂账["储值不足挂账"]
+        A1[收银员: 储值余额不足] --> A2[POST /approvals/debt<br/>发起挂账申请]
+        A2 --> A3[插入 approvals<br/>status = PENDING]
+        A3 --> A4[订单保持 OPEN]
+        A4 --> A5[店长审批]
+        A5 --> A6{审批权限校验}
+        A6 -- 审批人 = 申请人 --> A7[40935 不可自批]
+        A6 -- 角色为 CASHIER / WAITER --> A8[40301 无权限]
+        A6 -- 通过 --> A9[事务开始 锁定订单]
+        A9 --> A10["条件 UPDATE debt_balance<br/>WHERE balance + amount <= limit"]
+        A10 --> A11{影响行数?}
+        A11 -- 0 --> A12[40934 挂账已达上限]
+        A11 -- 1 --> A13[写 debt_ledger IN<br/>关联 approval_id]
+        A13 --> A14[插入 payments method = DEBT]
+        A14 --> A15[累加 orders.paid_fen]
+        A15 --> A16[审批单置 APPROVED]
+        A16 --> A17[事务提交]
+        A17 --> A18[订单得以结平]
+        A6 -- 驳回 --> A19[审批单置 REJECTED<br/>订单仍 OPEN<br/>需改用其他支付方式]
+    end
+
+    subgraph 退单["退单 / 订单重开"]
+        B1[收银员对已结账订单<br/>发起退单或重开申请] --> B2[插入 approvals PENDING<br/>同订单同类型仅一张]
+        B2 --> B3[订单仍为 SETTLED]
+        B3 --> B4[店长审批]
+        B4 --> B5{审批权限校验}
+        B5 -- 不通过 --> B6[40935 / 40301]
+        B5 -- 通过 --> B7[事务开始<br/>锁定审批单与订单]
+        B7 --> B8[逐笔遍历该订单的 SUCCESS 支付]
+        B8 --> B9{支付方式?}
+        B9 -- STORED --> B10[加回储值余额<br/>写 stored_ledger IN]
+        B9 -- DEBT --> B11[冲减挂账余额<br/>写 debt_ledger OUT]
+        B9 -- CASH / WECHAT / ALIPAY --> B12[标记 REFUNDED<br/>记录线下退款凭证]
+        B10 --> B13[冲减该单已累计积分]
+        B11 --> B13
+        B12 --> B13
+        B13 --> B14{条件 UPDATE orders<br/>SET status = VOIDED<br/>WHERE status = SETTLED}
+        B14 -- 影响 0 行 --> B15[40938 订单已作废]
+        B14 -- 影响 1 行 --> B16[重开时额外确认桌台为 FREE]
+        B16 --> B17[审批单置 APPROVED]
+        B17 --> B18[事务提交]
+        B18 --> B19[原订单与支付记录保留可查]
+    end
+
+    A18 --> C[挂账还款]
+    C --> C1["条件 UPDATE debt_balance<br/>WHERE balance_fen >= amount"]
+    C1 --> C2{影响行数?}
+    C2 -- 0 --> C3[40936 还款超过余额<br/>不回显余额数值]
+    C2 -- 1 --> C4[写 debt_ledger OUT]
+    C4 --> C5{以储值还款?}
+    C5 -- 是 --> C6[条件扣减储值余额<br/>写 stored_ledger]
+    C5 -- 否 --> C7[补记积分]
+    C6 --> C7
+    C7 --> C8[事务提交]
+
+    style A7 fill:#ffe0e0
+    style A8 fill:#ffe0e0
+    style A12 fill:#ffe0e0
+    style A18 fill:#e0ffe0
+    style A19 fill:#fff4e0
+    style B6 fill:#ffe0e0
+    style B15 fill:#ffe0e0
+    style B19 fill:#e0ffe0
+    style C3 fill:#ffe0e0
+    style C8 fill:#e0ffe0

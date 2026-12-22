@@ -1,0 +1,129 @@
+# WP-06 · 点餐与订单
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-06
+title: 点餐与订单
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-021
+  - F-022
+  - F-023
+  - F-024
+  - F-025
+  - F-026
+  - F-027
+terminal: web
+depends_on:
+  - WP-05
+scope:
+  implement:
+    - 开台：校验班次与桌台状态，创建订单并回写桌台
+    - 点餐下单与加菜：菜品可见性校验、单价快照、金额原子累加
+    - 退菜：锁定订单行、累加退回数量、原子扣减订单金额
+    - 订单查询与详情（按角色裁剪金额字段）
+    - 后厨出品单打印任务：只选未打印的行
+    - 订单行出品状态标记
+    - 前端：桌台点餐页、订单详情页
+  excluded:
+    - 结账与支付（属 WP-08）
+    - 会员绑定（属 WP-07）
+    - 整单折扣计算（属 WP-08）
+    - 订单拆分与并单
+    - 订单改桌与转台
+    - 预点单与叫号
+    - 后厨显示系统（KDS）
+contract:
+  apis:
+    - POST /api/v1/orders
+    - POST /api/v1/orders/{id}/lines
+    - POST /api/v1/orders/{id}/lines/{line_id}/return
+    - POST /api/v1/orders/{id}/lines/{line_id}/served
+    - GET /api/v1/orders
+    - GET /api/v1/orders/{id}
+    - POST /api/v1/orders/{id}/print-kitchen
+  entities:
+    - Order
+    - OrderLine
+    - DiningTable
+    - Shift
+    - MenuItem
+    - StoreItem
+    - PrintJob
+  enums:
+    - OrderStatus
+    - OrderLineStatus
+    - TableStatus
+    - PrintJobType
+    - PrintStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-021:
+    - 开台成功后生成订单，状态为 OPEN，金额字段均为 0
+    - 桌台状态由 SEATED 变为 ORDERED，看板上显示订单号
+    - 两台收银机同时对同一桌台开台，只能成功一笔，另一笔返回 40913 或 40914
+    - 本门店无 OPEN 班次时开台被拒绝
+    - WAITER 调用开台接口返回 40301
+    - order_no 按 ORD-YYYYMMDD-NNNN 生成且同门店内不重复
+    - 重复 Idempotency-Key 返回首次创建的订单，不重复建单
+  F-022:
+    - 下单成功后订单行出现在订单详情中，金额为单价乘数量
+    - 订单原价合计等于全部 ACTIVE 订单行的 line_amount_fen 之和
+    - 已估清菜品下单被拒绝且返回 40917
+    - 未上架菜品下单被拒绝且返回 40916
+    - 订单行固化了下单时的菜名与单价，后续菜品改价不影响该订单
+    - 做法与忌口备注完整保存并在订单详情与后厨单中显示
+    - 已结账订单下单被拒绝
+  F-023:
+    - 加菜后订单行增加，订单原价合计同步增加
+    - 加菜与首次下单适用完全相同的菜品可见性校验
+    - 加菜产生的新订单行 kitchen_printed 为 false，会被后厨单打印任务选中
+    - 此前已打印过的那部分订单行不会被重复打印
+    - 已结账订单加菜被拒绝
+  F-024:
+    - 退菜后订单原价合计减少对应金额
+    - 两个收银员同时退同一订单行的 2 份中的各 1 份，最终 returned_quantity 为 2 且不超退
+    - 整行退完后该订单行状态为 RETURNED，不计入订单金额
+    - 订单行记录退回数量、原因、操作人与时间
+    - 已结账订单退菜被拒绝并提示走退单审批
+    - 退回数量为 0 或负数时被拒绝
+  F-025:
+    - 分页 total 与符合筛选条件的实际条数一致
+    - 默认按 created_at 倒序排列
+    - 订单详情包含全部订单行（含 RETURNED 状态）与其做法忌口备注
+    - 订单详情包含金额构成：原价、优惠类型与金额、抹零、应收、已收、挂账
+    - 已作废订单可被查询到并明确标识状态
+    - WAITER 查到的订单详情不含任何金额字段
+    - MANAGER 查询其他门店订单返回 40301
+  F-026:
+    - 后厨单包含桌号、订单号、菜品名、数量、做法备注、忌口备注
+    - 同一订单行不会被打印两次
+    - 加菜后只打印新增的订单行，已打印的行不重复出现
+    - 打印失败时任务状态为 FAILED 且订单行保持未打印
+    - 打印失败可重打成功
+    - 打印动作不阻塞下单事务
+  F-027:
+    - 标记出品后订单行在订单详情中显示为已出品
+    - 未打印后厨单的订单行无法标记出品
+    - 重复标记同一订单行不报错
+    - 该状态不影响订单金额与结账
+prototype:
+  file: 07-prototype/order-pos.html
+  usage: reference
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 两台收银机同时对同一桌台开台，只能成功一笔
+  - 本门店无 OPEN 班次时开台被拒绝
+  - 订单原价合计等于全部 ACTIVE 订单行金额之和
+  - 已估清或未上架的菜品下单被拒绝
+  - 订单行固化下单时的菜名与单价，后续改价不影响该订单
+  - 两个收银员同时退同一订单行，最终退回数量不超退
+  - 整行退完后该行不计入订单金额
+  - 已结账订单的下单、加菜、退菜一律被拒绝
+  - 同一订单行不会被打印两次后厨单
+  - WAITER 查到的订单详情不含任何金额字段
+  - order_no 按 ORD-YYYYMMDD-NNNN 生成且同门店内不重复

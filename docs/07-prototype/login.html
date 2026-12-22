@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>登录 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}
+.login{max-width:380px;margin:60px auto;background:#fff;border-radius:10px;padding:28px;box-shadow:0 2px 12px rgba(0,0,0,.08)}
+.login h1{font-size:20px;margin:0 0 6px;text-align:center}
+.login .sub{text-align:center;color:#9ca3af;font-size:13px;margin-bottom:22px}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="anno">
+  <b>标注交接稿 · 登录页</b> · 归属 <code>WP-02</code> · 覆盖 <code>F-004</code>、<code>F-005</code><br>
+  本页只约束<b>信息架构与交互</b>，视觉由 Agent 按 Element Plus 重写。<br>
+  锚点 <code>data-f</code> 标记该元素对应事实源的功能编号，验收时逐条核对。
+</div>
+
+<div class="login">
+  <h1>CounterOS · 门店收银</h1>
+  <div class="sub">请使用门店账号登录</div>
+
+  <div class="field" data-f="F-004">
+    <label>账号</label>
+    <input type="text" placeholder="4-20 位字母/数字/下划线">
+    <div class="hint">账号创建后不可修改</div>
+  </div>
+
+  <div class="field" data-f="F-004">
+    <label>密码</label>
+    <input type="password" placeholder="至少 8 位，含字母与数字">
+  </div>
+
+  <button class="btn primary" style="width:100%;margin-top:6px" data-f="F-004">登 录</button>
+
+  <div style="text-align:center;margin-top:14px">
+    <a href="#" style="font-size:13px;color:#6b7280" data-f="F-005">修改密码</a>
+  </div>
+</div>
+
+<div class="anno" style="max-width:380px;margin:16px auto">
+  <b>错误提示文案</b>（必须与事实源 <code>user_message</code> 完全一致）<br>
+  · 账号不存在或密码错误 → <code>40103</code> 「账号或密码错误」<br>
+  <b>两种情况必须返回同一码同一文案</b>，防止用户名枚举。<br>
+  · 账号已停用 → <code>40104</code> 「账号已停用」<br>
+  · 连续 5 次失败 → <code>40105</code> 「账号已锁定，请 15 分钟后重试」<br>
+  锁定期间<b>即使密码正确也拒绝</b>，不能只锁错误密码。
+</div>
+
+<div class="anno" style="max-width:380px;margin:16px auto">
+  <b>登录成功后</b><br>
+  响应含 <code>token</code>、<code>expires_in</code>、<code>role</code>、<code>store_id</code>。<br>
+  前端按 <code>role</code> 决定默认落地页：<br>
+  <span class="role-badge role-OWNER">OWNER</span>营业报表　<span class="role-badge role-MEMBER_OWNER">MEMBER_OWNER</span>会员管理<br>
+  <span class="role-badge role-MANAGER">MANAGER</span>桌台看板　<span class="role-badge role-CASHIER">CASHIER</span>桌台看板<br>
+  <span class="role-badge role-WAITER">WAITER</span>桌台看板（无金额）
+</div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,101 @@
+# WP-03 · 门店与桌台
+# 由 _build/derive.py 从 02-prd-factsource.json 派生，请勿手改 acceptance。
+# 实施前必读：03-implementation-spec.md（技术栈 / 数据模型 / 接口契约 / 非功能指标 / 拓扑）
+
+package_id: WP-03
+title: 门店与桌台
+source:
+  prd_version: 2026-12-21-001
+  spec_layer: 03-implementation-spec.md
+  fact_source: 02-prd-factsource.json
+feature_ids:
+  - F-008
+  - F-009
+  - F-010
+  - F-011
+  - F-012
+terminal: web
+depends_on:
+  - WP-02
+scope:
+  implement:
+    - 门店档案 CRUD 与营业日切分时刻配置
+    - 桌台档案 CRUD、同门店桌号唯一
+    - 带位：条件更新桌台状态，防并发重复带位
+    - 桌台状态看板接口（按角色裁剪字段）
+    - 收银终端登记与心跳
+    - 前端：门店管理页、桌台看板页
+  excluded:
+    - 菜单与菜品（属 WP-04）
+    - 订单与点餐（属 WP-06）
+    - 桌台预订与排队叫号
+    - 桌台合并与拆分
+    - 桌台平面图可视化编辑
+contract:
+  apis:
+    - GET /api/v1/stores
+    - POST /api/v1/stores
+    - PATCH /api/v1/stores/{id}
+    - GET /api/v1/tables
+    - POST /api/v1/tables
+    - PATCH /api/v1/tables/{id}
+    - POST /api/v1/tables/{id}/seat
+    - POST /api/v1/tables/{id}/unseat
+    - GET /api/v1/tables/board
+    - POST /api/v1/terminals
+    - POST /api/v1/terminals/{id}/heartbeat
+  entities:
+    - Store
+    - DiningTable
+    - Terminal
+    - Order
+  enums:
+    - StoreStatus
+    - TableStatus
+    - TerminalStatus
+  frozen: true
+  note: 契约冻结。需调整时先改 03-implementation-spec.md，再改本文件。
+acceptance:
+  F-008:
+    - 新建门店后可在门店列表中查到，状态为 ACTIVE
+    - code 重复被拒绝且返回 40902
+    - 修改 code 的请求被拒绝
+    - 闭店后的门店不出现在收银端的门店选择列表中
+    - 闭店门店的历史订单与报表仍可查询
+    - 门店操作产生一条操作日志
+  F-009:
+    - 新建桌台出现在本门店的桌台看板中，状态为 FREE
+    - 同门店重复桌号被拒绝且返回 40903
+    - 被占用的桌台无法停用
+    - MANAGER 无法查看或修改其他门店的桌台
+    - 停用桌台不出现在带位可选列表中
+  F-010:
+    - 带位成功后桌台状态变为 SEATED，看板上可见人数与带位时间
+    - 两个服务员同时带位同一桌台，只能成功一笔，另一笔返回 40904
+    - 带位不产生订单记录
+    - 带位操作产生一条操作日志
+    - 撤位后桌台回到 FREE 且可再次带位
+  F-011:
+    - 看板中每张桌台的状态与数据库中的实际状态一致
+    - ORDERED 状态的桌台显示关联订单号
+    - 看板不返回订单金额、支付方式、会员信息
+    - WAITER 看到的看板不含任何金额字段
+    - MANAGER 查询其他门店看板返回 40301
+  F-012:
+    - 终端登记后出现在门店终端列表中
+    - 心跳正常时状态为 ONLINE
+    - 停止心跳 30 秒后状态自动变为 OFFLINE
+    - 恢复心跳后状态回到 ONLINE
+    - 心跳上报失败不阻塞收银端的任何收银操作
+prototype:
+  file: 07-prototype/table-board.html
+  usage: reference
+done_when:
+  - acceptance 全部条目有对应测试用例且通过
+  - 两个服务员同时带位同一桌台，只能成功一笔
+  - 带位不产生订单记录
+  - 桌台看板不返回金额、支付方式、会员信息
+  - WAITER 看到的看板与订单不含任何金额字段
+  - MANAGER 无法查看或操作其他门店的桌台与终端
+  - 终端心跳停止 30 秒后状态自动变为 OFFLINE
+  - 心跳失败不阻塞任何收银操作

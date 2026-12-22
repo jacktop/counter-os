@@ -1,0 +1,11 @@
+node_modules/
+dist/*
+!dist/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+data/backup/*
+!data/backup/.gitkeep
+data/server.pid
+data/idempotency.json
+.env
+*.log

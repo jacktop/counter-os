@@ -1,0 +1,1914 @@
+{
+  "features": [
+    {
+      "id": "F-038",
+      "module": "会员与储值",
+      "name": "会员档案维护",
+      "desc": "创建与维护会员档案。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板娘管会员，不想让别人看到储值数据。",
+      "entities": [
+        "E-011",
+        "E-012",
+        "E-013",
+        "E-015"
+      ],
+      "rules": [
+        "手机号与会员码全局唯一",
+        "创建会员时同步创建储值余额行与挂账余额行，初始均为 0",
+        "会员档案本身不含余额字段，余额在独立表中"
+      ],
+      "depends_on": [
+        "F-001",
+        "F-040"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/members"
+        },
+        {
+          "kind": "api",
+          "ref": "PATCH /api/v1/members/{id}"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "老板不管会员"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-011",
+            "name": "member_code",
+            "type": "string",
+            "required": true,
+            "constraint": "8-20 位，全局唯一，服务端生成，扫码枪可扫"
+          },
+          {
+            "entity": "E-011",
+            "name": "phone",
+            "type": "string",
+            "required": true,
+            "constraint": "11 位手机号，全局唯一"
+          },
+          {
+            "entity": "E-011",
+            "name": "name",
+            "type": "string",
+            "required": false,
+            "constraint": "0-30 位"
+          },
+          {
+            "entity": "E-011",
+            "name": "level_id",
+            "type": "integer",
+            "required": true,
+            "constraint": "指向 ACTIVE 的会员等级"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "ACTIVE",
+            "to": "DISABLED",
+            "trigger": "停用",
+            "reversible": true,
+            "note": "停用后不可用于储值支付，历史数据保留"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "手机号已存在",
+            "handling": "拒绝",
+            "code": "40929",
+            "user_message": "该手机号已注册会员"
+          },
+          {
+            "case": "手机号格式非法",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "手机号格式不正确"
+          },
+          {
+            "case": "level_id 指向不存在或已归档的等级",
+            "handling": "拒绝",
+            "code": "40401",
+            "user_message": "会员等级不存在"
+          },
+          {
+            "case": "调用方非 MEMBER_OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "members.phone",
+            "members.member_code",
+            "stored_balance.member_id",
+            "debt_balance.member_id"
+          ],
+          "transaction_boundary": "单个事务内：插入 members → 插入 stored_balance（初始 0）→ 插入 debt_balance（初始 0）→ 写操作日志",
+          "lock_scope": "手机号与会员码靠 UNIQUE 约束保证唯一；余额行靠 member_id 主键保证一人一行",
+          "idempotent": false,
+          "on_failure": "整体回滚，不留下缺少余额行的半成品会员"
+        },
+        "acceptance": [
+          "创建成功后会员可在列表中查到，储值余额与挂账余额均为 0",
+          "重复手机号被拒绝且返回 40929",
+          "创建失败时不留下缺少余额行的会员记录",
+          "会员码由服务端生成且全局唯一",
+          "会员列表与详情不返回任何余额字段给非 MEMBER_OWNER",
+          "停用会员无法用于储值支付"
+        ]
+      }
+    },
+    {
+      "id": "F-039",
+      "module": "会员与储值",
+      "name": "会员识别",
+      "desc": "结账时通过手机号或会员码识别会员并绑定到订单。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）会员要能积分和储值。",
+      "entities": [
+        "E-011",
+        "E-008"
+      ],
+      "rules": [
+        "手机号支持后 4 位快速检索与全号精确匹配",
+        "会员码支持扫码枪直接扫描",
+        "识别结果只返回会员标识与等级，不返回余额",
+        "订单未结账时可反复更换绑定会员"
+      ],
+      "depends_on": [
+        "F-038"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/lookup"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/bind-member"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅可执行识别与绑定，不可见余额"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅可执行识别与绑定，不可见余额"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-011",
+            "name": "phone",
+            "type": "string",
+            "required": false,
+            "constraint": "检索条件，11 位全号或后 4 位"
+          },
+          {
+            "entity": "E-011",
+            "name": "member_code",
+            "type": "string",
+            "required": false,
+            "constraint": "检索条件，扫码枪输入"
+          },
+          {
+            "entity": "E-008",
+            "name": "member_id",
+            "type": "integer",
+            "required": false,
+            "constraint": "绑定到订单的会员标识"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "检索不到会员",
+            "handling": "返回空列表，不报错",
+            "code": "40401",
+            "user_message": "未找到会员"
+          },
+          {
+            "case": "后 4 位匹配到多个会员",
+            "handling": "返回候选列表由收银员选择，不自动绑定",
+            "code": "40930",
+            "user_message": "匹配到多个会员，请选择"
+          },
+          {
+            "case": "会员已停用",
+            "handling": "拒绝绑定",
+            "code": "40926",
+            "user_message": "该会员已停用"
+          },
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝绑定",
+            "code": "40919",
+            "user_message": "订单已结账，不可更换会员"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "idempotency_key": "重复绑定同一会员返回 200 且不重复写日志",
+          "on_failure": "只读检索无副作用；绑定失败时订单会员不变更"
+        },
+        "acceptance": [
+          "全号检索精确匹配到唯一会员",
+          "后 4 位匹配到唯一会员时直接返回该会员",
+          "后 4 位匹配到多个会员时返回候选列表且不自动绑定",
+          "扫码枪扫会员码可直接识别",
+          "识别与绑定的响应中不含储值余额与挂账余额",
+          "订单未结账时可更换绑定会员",
+          "已结账订单不可更换会员"
+        ]
+      }
+    },
+    {
+      "id": "F-040",
+      "module": "会员与储值",
+      "name": "会员等级与折扣率",
+      "desc": "维护会员等级及其折扣率。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）折扣：会员折扣、满减、整单抹零，不能叠加。",
+      "entities": [
+        "E-012"
+      ],
+      "rules": [
+        "折扣率以基点存储，10000 表示无折扣",
+        "折扣率变更不影响已结账订单"
+      ],
+      "depends_on": [
+        "F-001"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/member-levels"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/member-levels"
+        },
+        {
+          "kind": "api",
+          "ref": "PATCH /api/v1/member-levels/{id}"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "只读"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-012",
+            "name": "name",
+            "type": "string",
+            "required": true,
+            "constraint": "1-20 位，全局唯一"
+          },
+          {
+            "entity": "E-012",
+            "name": "discount_rate_bp",
+            "type": "integer",
+            "required": true,
+            "constraint": "1000-10000 的整数"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "ACTIVE",
+            "to": "ARCHIVED",
+            "trigger": "归档",
+            "reversible": false,
+            "note": "归档等级不可再分配给新会员"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "等级名已存在",
+            "handling": "拒绝",
+            "code": "40931",
+            "user_message": "等级名已存在"
+          },
+          {
+            "case": "discount_rate_bp 超出 1000-10000 范围或非整数",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "折扣率需在 1000-10000 之间"
+          },
+          {
+            "case": "仍有会员归属该等级时尝试归档",
+            "handling": "拒绝",
+            "code": "40932",
+            "user_message": "该等级下仍有会员，请先转移"
+          },
+          {
+            "case": "调用方非 MEMBER_OWNER 且非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": false,
+          "on_failure": "整体回滚"
+        },
+        "acceptance": [
+          "折扣率 9500 的等级在结账时产生 95 折优惠",
+          "折扣率 10000 的等级不产生任何优惠",
+          "折扣率超出范围的创建请求被拒绝",
+          "仍有会员归属的等级无法归档",
+          "折扣率变更不影响已结账订单的 discount_fen",
+          "等级维护操作产生操作日志"
+        ]
+      }
+    },
+    {
+      "id": "F-041",
+      "module": "会员与储值",
+      "name": "储值余额查询",
+      "desc": "查询会员储值余额。仅老板娘可见。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板娘管会员，不想让别人看到储值数据。",
+      "entities": [
+        "E-013",
+        "E-011"
+      ],
+      "rules": [
+        "仅 MEMBER_OWNER 可调用",
+        "余额可由储值流水重建，二者必须一致"
+      ],
+      "depends_on": [
+        "F-007",
+        "F-038"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/{id}/stored-balance"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "老板同样不可见"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-013",
+            "name": "balance_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，≥0"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方非 MEMBER_OWNER",
+            "handling": "拒绝，响应中不含任何金额",
+            "code": "40302",
+            "user_message": "无权限查看储值数据"
+          },
+          {
+            "case": "会员不存在",
+            "handling": "拒绝",
+            "code": "40401",
+            "user_message": "会员不存在"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "MEMBER_OWNER 可查到余额，数值与储值流水汇总结果一致",
+          "OWNER 调用返回 40302",
+          "MANAGER 与 CASHIER 调用返回 40302",
+          "40302 响应体中不含任何金额字段",
+          "余额恒大于等于 0"
+        ]
+      }
+    },
+    {
+      "id": "F-042",
+      "module": "会员与储值",
+      "name": "储值流水查询",
+      "desc": "查询会员储值变动明细。仅老板娘可见。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板娘管会员，不想让别人看到储值数据。",
+      "entities": [
+        "E-014",
+        "E-011"
+      ],
+      "rules": [
+        "流水只追加，不可修改不可删除"
+      ],
+      "depends_on": [
+        "F-041"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/{id}/stored-ledger"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-014",
+            "name": "direction",
+            "type": "enum",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          },
+          {
+            "entity": "E-014",
+            "name": "date_range",
+            "type": "string",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方非 MEMBER_OWNER",
+            "handling": "拒绝",
+            "code": "40302",
+            "user_message": "无权限查看储值数据"
+          },
+          {
+            "case": "分页参数非法",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "参数校验失败"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "流水按时间正序排列时 balance_after_fen 逐条连续可核对",
+          "每条流水携带方向、类型、金额、变动后余额、操作人与时间",
+          "系统不存在任何修改或删除储值流水的接口",
+          "非 MEMBER_OWNER 调用返回 40302",
+          "分页 total 与实际条数一致"
+        ]
+      }
+    },
+    {
+      "id": "F-043",
+      "module": "会员与储值",
+      "name": "积分累计",
+      "desc": "订单结账时按实收金额累计积分；挂账部分在还款时补记。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）会员要能积分和储值。",
+      "entities": [
+        "E-017",
+        "E-011",
+        "E-008",
+        "E-010"
+      ],
+      "rules": [
+        "按本单实收金额累计，1 元 = 1 积分，向下取整",
+        "挂账金额不计入本次积分，在挂账还款成功时补记",
+        "退单时冲减该单已累计的积分"
+      ],
+      "depends_on": [
+        "F-038"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/services/points.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true,
+            "note": "只读查看"
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-017",
+            "name": "points",
+            "type": "integer",
+            "required": true,
+            "constraint": ">0"
+          },
+          {
+            "entity": "E-017",
+            "name": "ref_type",
+            "type": "enum",
+            "required": true,
+            "constraint": "ORDER / DEBT_REPAY"
+          },
+          {
+            "entity": "E-017",
+            "name": "balance_after",
+            "type": "integer",
+            "required": true,
+            "constraint": "≥0"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "实收金额不足 1 元",
+            "handling": "累计 0 积分，不写流水",
+            "code": "40001",
+            "user_message": "金额不足 1 元不累计积分"
+          },
+          {
+            "case": "订单未绑定会员",
+            "handling": "不累计积分，不报错",
+            "code": "40001",
+            "user_message": "非会员订单不累计积分"
+          },
+          {
+            "case": "会员已停用",
+            "handling": "不累计积分",
+            "code": "40926",
+            "user_message": "该会员已停用"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "point_ledger.balance_after"
+          ],
+          "transaction_boundary": "与结账同一事务内：读取上一条流水的 balance_after → 插入 point_ledger(IN) → 写操作日志",
+          "lock_scope": "按 member_id 行级锁定；同一会员并发结账靠行锁串行化，保证 balance_after 连续",
+          "idempotent": true,
+          "idempotency_key": "与结账共用同一幂等键，重复结账不重复累计",
+          "on_failure": "随结账事务整体回滚"
+        },
+        "acceptance": [
+          "实收 88 元累计 88 积分",
+          "实收 88.60 元累计 88 积分，向下取整",
+          "挂账 50 元的订单结账时只按实收部分累计积分",
+          "挂账 50 元还款成功后补记 50 积分",
+          "同一会员两笔订单同时结账，积分流水 balance_after 逐条连续不重复",
+          "未绑定会员的订单不产生积分流水",
+          "退单后该单已累计的积分被冲减"
+        ]
+      }
+    },
+    {
+      "id": "F-044",
+      "module": "会员与储值",
+      "name": "积分查询与人工调整",
+      "desc": "查询积分余额与流水，并由老板娘人工调整。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）会员要能积分和储值。",
+      "entities": [
+        "E-017",
+        "E-011"
+      ],
+      "rules": [
+        "人工调整必须填写原因",
+        "调整以流水形式记录，不直接改余额",
+        "一期不做积分兑换与积分抵现"
+      ],
+      "depends_on": [
+        "F-043"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/{id}/points"
+        },
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/members/{id}/points/adjust"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-017",
+            "name": "points",
+            "type": "integer",
+            "required": true,
+            "constraint": "调整积分数，>0；方向由 direction 决定"
+          },
+          {
+            "entity": "E-017",
+            "name": "remark",
+            "type": "string",
+            "required": true,
+            "constraint": "调整原因，1-200 位"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方非 MEMBER_OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "调整后积分将变为负数",
+            "handling": "拒绝",
+            "code": "40933",
+            "user_message": "积分余额不足，不可扣减"
+          },
+          {
+            "case": "未填调整原因",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "请填写调整原因"
+          },
+          {
+            "case": "调整积分数 ≤ 0",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "调整积分数必须大于 0"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "point_ledger.balance_after"
+          ],
+          "transaction_boundary": "单个事务内：锁定会员 → 读取当前积分余额 → 插入 point_ledger(ADJUST) → 写操作日志",
+          "lock_scope": "按 member_id 行级锁定",
+          "idempotent": false,
+          "on_failure": "整体回滚，积分余额不变"
+        },
+        "acceptance": [
+          "积分余额等于该会员全部积分流水的方向汇总",
+          "人工调整产生一条 ADJUST 类型的流水，记录原因与操作人",
+          "调整后积分不为负",
+          "未填原因的调整被拒绝",
+          "非 MEMBER_OWNER 调用返回 40301",
+          "系统不存在积分兑换或积分抵现的接口"
+        ]
+      }
+    },
+    {
+      "id": "F-045",
+      "module": "会员与储值",
+      "name": "储值不足挂账",
+      "desc": "储值余额不足时，差额经店长授权记入会员挂账，下次一起还。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）储值余额不够时先记账，下次一起还。",
+      "entities": [
+        "E-016",
+        "E-015",
+        "E-019",
+        "E-010",
+        "E-008",
+        "E-011"
+      ],
+      "rules": [
+        "挂账必须经店长审批，收银员不可自行决定",
+        "挂账金额不得超过会员挂账余额上限",
+        "审批人不得为申请人本人",
+        "挂账成功时产生一笔 method 为 DEBT 的支付记录，使订单得以结平"
+      ],
+      "depends_on": [
+        "F-033",
+        "F-035",
+        "F-048"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/approvals/debt"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "审批本门店的挂账申请，不可审批本人申请"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅可发起申请"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "type",
+            "type": "enum",
+            "required": true,
+            "constraint": "DEBT"
+          },
+          {
+            "entity": "E-019",
+            "name": "reason",
+            "type": "string",
+            "required": true,
+            "constraint": "1-200 位"
+          },
+          {
+            "entity": "E-016",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，>0"
+          },
+          {
+            "entity": "E-010",
+            "name": "method",
+            "type": "enum",
+            "required": true,
+            "constraint": "DEBT"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "PENDING",
+            "to": "APPROVED",
+            "trigger": "店长批准",
+            "reversible": false,
+            "note": "批准即在同事务内产生挂账流水与 DEBT 支付记录"
+          },
+          {
+            "from": "PENDING",
+            "to": "REJECTED",
+            "trigger": "店长驳回",
+            "reversible": false,
+            "note": "驳回后订单需改用其他支付方式"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "挂账金额将使会员挂账余额超过上限",
+            "handling": "拒绝",
+            "code": "40934",
+            "user_message": "该会员挂账已达上限，请先还款"
+          },
+          {
+            "case": "审批人与申请人为同一账号",
+            "handling": "拒绝",
+            "code": "40935",
+            "user_message": "不可审批自己提交的申请"
+          },
+          {
+            "case": "审批人非 MANAGER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "订单未绑定会员",
+            "handling": "拒绝",
+            "code": "40924",
+            "user_message": "挂账需先绑定会员"
+          },
+          {
+            "case": "订单不是 OPEN 状态",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账"
+          },
+          {
+            "case": "挂账金额超过订单剩余应收",
+            "handling": "拒绝",
+            "code": "40923",
+            "user_message": "挂账金额超过应收"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "debt_balance.balance_fen",
+            "orders.paid_fen"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 条件更新挂账余额（WHERE balance_fen + :amount <= :limit）→ 插入 debt_ledger(IN) → 插入 payments(DEBT) → 原子累加 orders.paid_fen → 更新审批单状态 → 写操作日志",
+          "lock_scope": "按 member_id 行级争抢，由条件 UPDATE 承担上限校验；两个并发挂账不会共同突破上限",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 approvals.idempotency_key",
+          "on_failure": "整体回滚，挂账余额、流水、支付记录与审批单状态均不变"
+        },
+        "acceptance": [
+          "收银员发起挂账申请后订单保持 OPEN，直到店长批准",
+          "店长批准后会员挂账余额增加对应金额，订单得以结平",
+          "店长驳回后订单需改用其他支付方式，订单仍为 OPEN",
+          "两个挂账申请并发时，挂账余额不会超过上限",
+          "收银员无法审批自己的挂账申请",
+          "审批时 MANAGER 看不到该会员的累计挂账余额，只能看到本单挂账金额",
+          "挂账成功后订单支付记录中存在一笔 method 为 DEBT 的记录",
+          "挂账记录关联审批单，可追溯申请人、审批人与原因"
+        ]
+      }
+    },
+    {
+      "id": "F-046",
+      "module": "会员与储值",
+      "name": "挂账还款",
+      "desc": "会员用现金、微信、支付宝或储值偿还挂账。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）储值余额不够时先记账，下次一起还。",
+      "entities": [
+        "E-016",
+        "E-015",
+        "E-013",
+        "E-014",
+        "E-011"
+      ],
+      "rules": [
+        "还款金额不得超过当前挂账余额",
+        "可用储值还款，储值余额同样不得为负",
+        "还款成功后按还款金额补记积分",
+        "还款不依赖订单，可单独发起"
+      ],
+      "depends_on": [
+        "F-045"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/members/{id}/debt/repay"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店，仅可执行还款，不可查看余额"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店，仅可执行还款，不可查看余额"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-016",
+            "name": "amount_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "还款金额，整数分，>0 且 ≤ 挂账余额"
+          },
+          {
+            "entity": "E-016",
+            "name": "ref_type",
+            "type": "enum",
+            "required": true,
+            "constraint": "REPAYMENT"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "还款金额超过挂账余额",
+            "handling": "拒绝，且不回显挂账余额数值",
+            "code": "40936",
+            "user_message": "还款金额超过挂账余额"
+          },
+          {
+            "case": "以储值还款但储值余额不足",
+            "handling": "拒绝，不回显储值余额",
+            "code": "40925",
+            "user_message": "储值余额不足"
+          },
+          {
+            "case": "会员挂账余额为 0",
+            "handling": "拒绝",
+            "code": "40937",
+            "user_message": "该会员无挂账"
+          },
+          {
+            "case": "还款金额 ≤ 0",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "还款金额必须大于 0"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "debt_balance.balance_fen",
+            "stored_balance.balance_fen"
+          ],
+          "transaction_boundary": "单个事务内：条件扣减挂账余额（WHERE balance_fen >= :amount）→ 插入 debt_ledger(OUT) → 若为储值还款则条件扣减储值余额并写 stored_ledger → 补记积分 → 写操作日志",
+          "lock_scope": "按 member_id 行级；挂账与储值两处扣减都用条件 UPDATE，并发还款不会超额",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头",
+          "on_failure": "整体回滚，挂账余额、储值余额与积分均不变"
+        },
+        "acceptance": [
+          "还款成功后挂账余额减少对应金额",
+          "还款成功后按还款金额补记积分",
+          "两个并发还款不会使挂账余额变为负数",
+          "以储值还款时储值余额同步减少，且不会变为负数",
+          "还款金额超过余额时被拒绝且不泄露余额数值",
+          "还款记录关联操作人与时间",
+          "还款不依赖订单，可单独发起"
+        ]
+      }
+    },
+    {
+      "id": "F-047",
+      "module": "会员与储值",
+      "name": "挂账余额与明细查询",
+      "desc": "查询会员挂账余额与挂账流水。仅老板娘可见。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）老板娘管会员，不想让别人看到储值数据。",
+      "entities": [
+        "E-015",
+        "E-016",
+        "E-011"
+      ],
+      "rules": [
+        "仅 MEMBER_OWNER 可调用"
+      ],
+      "depends_on": [
+        "F-007",
+        "F-045"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/{id}/debt-balance"
+        },
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/members/{id}/debt-ledger"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MANAGER",
+            "allowed": false
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-015",
+            "name": "balance_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "整数分，≥0"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方非 MEMBER_OWNER",
+            "handling": "拒绝",
+            "code": "40302",
+            "user_message": "无权限查看储值数据"
+          },
+          {
+            "case": "会员不存在",
+            "handling": "拒绝",
+            "code": "40401",
+            "user_message": "会员不存在"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "挂账余额等于该会员全部挂账流水的方向汇总",
+          "每条新增挂账的流水都关联了审批单",
+          "非 MEMBER_OWNER 调用返回 40302",
+          "40302 响应体中不含任何金额字段",
+          "流水按时间正序排列时 balance_after_fen 逐条连续可核对"
+        ]
+      }
+    },
+    {
+      "id": "F-048",
+      "module": "退单与审批",
+      "name": "退单申请",
+      "desc": "收银员对已结账订单发起退单申请，提交店长审批。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-019",
+        "E-008"
+      ],
+      "rules": [
+        "只有 SETTLED 状态的订单可申请退单",
+        "申请人不得自批",
+        "申请必须填写原因"
+      ],
+      "depends_on": [
+        "F-035"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/approvals/void-order"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "可发起，但不得自批"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅可发起"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "type",
+            "type": "enum",
+            "required": true,
+            "constraint": "VOID_ORDER"
+          },
+          {
+            "entity": "E-019",
+            "name": "target_id",
+            "type": "integer",
+            "required": true,
+            "constraint": "指向 SETTLED 状态的订单"
+          },
+          {
+            "entity": "E-019",
+            "name": "reason",
+            "type": "string",
+            "required": true,
+            "constraint": "1-200 位"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "（无）",
+            "to": "PENDING",
+            "trigger": "提交申请",
+            "reversible": false,
+            "note": "提交后订单仍为 SETTLED，直到审批通过"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "订单不是 SETTLED 状态",
+            "handling": "拒绝",
+            "code": "40938",
+            "user_message": "只有已结账订单可申请退单"
+          },
+          {
+            "case": "该订单已有 PENDING 状态的退单申请",
+            "handling": "拒绝",
+            "code": "40939",
+            "user_message": "该订单已有待审批的退单申请"
+          },
+          {
+            "case": "未填申请原因",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "请填写退单原因"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "approvals.target_id",
+            "approvals.status"
+          ],
+          "transaction_boundary": "单个事务内：校验订单状态 → 校验无重复 PENDING 申请 → 插入 approvals → 写操作日志",
+          "lock_scope": "按 target_id 行级；重复申请靠状态条件拦截，避免同一订单出现两张待审批单",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头，存入 approvals.idempotency_key",
+          "on_failure": "整体回滚，不产生申请单"
+        },
+        "acceptance": [
+          "提交申请后订单状态仍为 SETTLED，审批通过前订单不变",
+          "同一订单重复提交退单申请被拒绝",
+          "未结账订单申请退单被拒绝",
+          "申请记录了申请人、时间与原因",
+          "申请提交后店长可在审批列表中看到"
+        ]
+      }
+    },
+    {
+      "id": "F-049",
+      "module": "退单与审批",
+      "name": "退单执行与金额冲正",
+      "desc": "退单审批通过后作废订单并冲正全部资金。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-008",
+        "E-010",
+        "E-013",
+        "E-014",
+        "E-015",
+        "E-016",
+        "E-017",
+        "E-019",
+        "E-003"
+      ],
+      "rules": [
+        "作废只改状态并追加反向流水，原订单与支付记录保留不删除",
+        "储值支付部分退回储值余额",
+        "挂账部分冲减挂账余额",
+        "现金与扫码支付部分记为已退，由门店线下完成实际退款",
+        "积分按该单已累计数额冲减",
+        "桌台状态在退单时不变（订单已结账，桌台早已释放）"
+      ],
+      "depends_on": [
+        "F-048"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/approvals/{id}/approve"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可代店长审批"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店，且不得审批本人申请"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false,
+            "note": "收银员不可审批"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "PENDING → APPROVED / REJECTED"
+          },
+          {
+            "entity": "E-010",
+            "name": "refunded_fen",
+            "type": "money",
+            "required": true,
+            "constraint": "该笔支付被冲正的金额"
+          },
+          {
+            "entity": "E-010",
+            "name": "refund_note",
+            "type": "string",
+            "required": false,
+            "constraint": "现金与扫码支付的线下退款凭证说明"
+          },
+          {
+            "entity": "E-008",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "SETTLED → VOIDED"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "SETTLED",
+            "to": "VOIDED",
+            "trigger": "退单审批通过",
+            "reversible": false,
+            "note": "原订单保留不删除，追加反向流水"
+          },
+          {
+            "from": "SUCCESS",
+            "to": "REFUNDED",
+            "trigger": "退单审批通过",
+            "reversible": false,
+            "note": "支付记录保留，标记已退"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "审批人与申请人为同一账号",
+            "handling": "拒绝",
+            "code": "40935",
+            "user_message": "不可审批自己提交的申请"
+          },
+          {
+            "case": "审批单不是 PENDING 状态",
+            "handling": "拒绝",
+            "code": "40940",
+            "user_message": "该申请已处理"
+          },
+          {
+            "case": "订单已被其他审批单作废",
+            "handling": "拒绝",
+            "code": "40938",
+            "user_message": "该订单已作废"
+          },
+          {
+            "case": "审批人非 MANAGER 且非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "审批单不属于审批人所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.status",
+            "stored_balance.balance_fen",
+            "debt_balance.balance_fen",
+            "approvals.status"
+          ],
+          "transaction_boundary": "单个事务内：锁定审批单与订单 → 校验审批人非申请人 → 逐笔冲正支付（储值加回余额并写流水、挂账冲减并写流水、现金与扫码标记已退）→ 冲减积分 → 更新订单为 VOIDED → 更新审批单为 APPROVED → 写操作日志",
+          "lock_scope": "按 order_id、member_id、approval_id 逐级行锁；订单状态更新用条件 UPDATE（WHERE status='SETTLED'）防止两张审批单同时作废同一订单",
+          "idempotent": true,
+          "idempotency_key": "重复审批命中条件 UPDATE 影响行数为 0，返回首次结果",
+          "on_failure": "整体回滚，订单、支付、储值、挂账、积分与审批单状态均不变"
+        },
+        "acceptance": [
+          "审批通过后订单状态为 VOIDED，原订单与支付记录仍可查询",
+          "储值支付部分退回会员储值余额，储值流水新增一条 IN 记录",
+          "挂账部分冲减挂账余额，挂账流水新增一条 OUT 记录",
+          "现金与扫码支付标记为已退，并记录线下退款凭证说明",
+          "该单已累计的积分被冲减",
+          "收银员调用审批接口返回 40301",
+          "申请人无法审批自己的申请",
+          "两张审批单同时通过时，订单只被作废一次，储值只退回一次",
+          "审批记录了审批人、时间与审批意见"
+        ]
+      }
+    },
+    {
+      "id": "F-050",
+      "module": "退单与审批",
+      "name": "订单重开申请与审批",
+      "desc": "已结账订单经店长审批后作废并释放桌台，需重新点餐结账。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-019",
+        "E-008",
+        "E-003"
+      ],
+      "rules": [
+        "重开按「作废原单并释放桌台，需重新点餐结账」实现",
+        "不在原单上继续修改",
+        "重开的资金冲正规则与退单一致",
+        "申请人不得自批"
+      ],
+      "depends_on": [
+        "F-049"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/approvals/reopen-order"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可代店长审批"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店，不得审批本人申请"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅可发起申请"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "type",
+            "type": "enum",
+            "required": true,
+            "constraint": "REOPEN_ORDER"
+          },
+          {
+            "entity": "E-019",
+            "name": "target_id",
+            "type": "integer",
+            "required": true
+          },
+          {
+            "entity": "E-019",
+            "name": "reason",
+            "type": "string",
+            "required": true,
+            "constraint": "1-200 位"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "SETTLED",
+            "to": "VOIDED",
+            "trigger": "重开审批通过",
+            "reversible": false,
+            "note": "原单作废，桌台释放为 FREE，需重新开台点餐"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "审批人与申请人为同一账号",
+            "handling": "拒绝",
+            "code": "40935",
+            "user_message": "不可审批自己提交的申请"
+          },
+          {
+            "case": "订单不是 SETTLED 状态",
+            "handling": "拒绝",
+            "code": "40938",
+            "user_message": "只有已结账订单可申请重开"
+          },
+          {
+            "case": "该订单已有 PENDING 状态的申请",
+            "handling": "拒绝",
+            "code": "40939",
+            "user_message": "该订单已有待审批的申请"
+          },
+          {
+            "case": "审批人非 MANAGER 且非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.status",
+            "dining_tables.status",
+            "approvals.status"
+          ],
+          "transaction_boundary": "与 F-049 同一事务边界，额外把桌台状态确认为 FREE",
+          "lock_scope": "按 order_id 与 table_id 行级锁定",
+          "idempotent": true,
+          "idempotency_key": "Idempotency-Key 请求头",
+          "on_failure": "整体回滚"
+        },
+        "acceptance": [
+          "重开审批通过后原订单状态为 VOIDED",
+          "原订单的支付、储值、挂账、积分按退单同样的规则冲正",
+          "原单保留可查，不在原单上继续修改",
+          "需重新开台点餐才能继续",
+          "收银员无法审批重开申请",
+          "申请人无法审批自己的重开申请"
+        ]
+      }
+    },
+    {
+      "id": "F-051",
+      "module": "退单与审批",
+      "name": "审批记录查询",
+      "desc": "查询退单、重开、挂账三类审批的申请与处理记录。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-019"
+      ],
+      "rules": [
+        "审批单不可修改不可删除"
+      ],
+      "depends_on": [
+        "F-048"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/approvals"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可查全部门店"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅可查看本人提交的申请"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "type",
+            "type": "enum",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          },
+          {
+            "entity": "E-019",
+            "name": "status",
+            "type": "enum",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          },
+          {
+            "entity": "E-019",
+            "name": "date_range",
+            "type": "string",
+            "required": false,
+            "constraint": "筛选条件，可空"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方为 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "分页参数非法",
+            "handling": "拒绝",
+            "code": "40001",
+            "user_message": "参数校验失败"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "列表显示申请类型、目标订单、申请人、申请时间、状态",
+          "已处理的申请显示审批人、审批时间与审批意见",
+          "CASHIER 只能看到本人提交的申请",
+          "MANAGER 只能看到本门店的申请",
+          "系统不存在修改或删除审批单的接口",
+          "分页 total 与实际条数一致"
+        ]
+      }
+    },
+    {
+      "id": "F-052",
+      "module": "退单与审批",
+      "name": "审批权限校验",
+      "desc": "统一约束：审批人必须具备权限、不得为申请人本人、且目标属于本门店。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-019",
+        "E-001",
+        "E-002"
+      ],
+      "rules": [
+        "收银员与服务员在任何情况下都不可审批",
+        "申请人不得审批自己的申请，即便其角色为 MANAGER 或 OWNER",
+        "审批人只能审批本门店的申请，OWNER 不受门店限制"
+      ],
+      "depends_on": [
+        "F-003",
+        "F-048"
+      ],
+      "impl": [
+        {
+          "kind": "component",
+          "ref": "server/services/approval-guard.js"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true,
+            "note": "可审批任意门店，但同样不得自批"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店，不得自批"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "requested_by",
+            "type": "integer",
+            "required": true,
+            "constraint": "申请人标识，与审批人比对"
+          },
+          {
+            "entity": "E-019",
+            "name": "reviewed_by",
+            "type": "integer",
+            "required": false,
+            "constraint": "审批人标识"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "审批人与申请人为同一账号",
+            "handling": "拒绝",
+            "code": "40935",
+            "user_message": "不可审批自己提交的申请"
+          },
+          {
+            "case": "审批人角色为 CASHIER 或 WAITER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "审批单门店与审批人门店不一致且审批人非 OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "校验失败时审批动作整体不执行"
+        },
+        "acceptance": [
+          "CASHIER 审批任何申请均返回 40301",
+          "WAITER 审批任何申请均返回 40301",
+          "MANAGER 审批自己提交的申请返回 40935",
+          "OWNER 审批自己提交的申请同样返回 40935",
+          "MANAGER 审批其他门店的申请返回 40301",
+          "OWNER 可审批任意门店的申请",
+          "审批权限校验对退单、重开、挂账三类申请一致生效"
+        ]
+      }
+    },
+    {
+      "id": "F-053",
+      "module": "退单与审批",
+      "name": "审批通知与待办",
+      "desc": "店长端展示待审批申请列表，无需主动刷新即可发现新申请。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）退单重开要审批，不能收银员自己说了算。",
+      "entities": [
+        "E-019"
+      ],
+      "rules": [
+        "一期只做列表展示与定时轮询，不做推送通知"
+      ],
+      "depends_on": [
+        "F-051"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "GET /api/v1/approvals/pending"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": true
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": false
+          },
+          {
+            "role": "WAITER",
+            "allowed": false
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-019",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "固定查询 PENDING"
+          }
+        ],
+        "state_flow": [],
+        "exceptions": [
+          {
+            "case": "调用方无审批权限",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": false,
+          "idempotent": true,
+          "on_failure": "只读，无副作用"
+        },
+        "acceptance": [
+          "待审批列表只含 PENDING 状态的申请",
+          "店长端每 10 秒轮询一次，新申请在 10 秒内出现在列表中",
+          "已处理的申请不再出现在待审批列表中",
+          "收银员访问待审批列表返回 40301",
+          "列表按申请时间正序排列，先到先处理"
+        ]
+      }
+    }
+  ]
+}

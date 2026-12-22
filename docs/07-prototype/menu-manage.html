@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>门店上架与估清 · CounterOS 原型</title>
+<link rel="stylesheet" href="assets/prototype.css">
+<style>body{background:#f3f4f6;font-family:"Microsoft YaHei",sans-serif;margin:0}
+.sw{display:inline-block;width:38px;height:20px;border-radius:10px;background:#d1d5db;position:relative;vertical-align:middle}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+.sw.on{background:#16a34a}
+.sw.on::after{left:20px}
+.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600}
+.pill.ok{background:#dcfce7;color:#166534}
+.pill.off{background:#f3f4f6;color:#6b7280}
+.pill.so{background:#fee2e2;color:#991b1b}
+.pill.sea{background:#dbeafe;color:#1e40af}
+.pill.exp{background:#fef3c7;color:#92400e}
+.ver{font-family:Consolas,monospace;background:#111827;color:#fbbf24;padding:2px 8px;border-radius:4px;font-size:12px}
+.tip{font-size:12px;color:#9ca3af;margin-top:3px}</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="topbar">
+  <h1>门店上架与估清 · 天河店</h1>
+  <div class="meta">
+    <span class="role-badge role-MANAGER">MANAGER</span>李四　菜单版本 <span class="ver">v87</span>
+  </div>
+</div>
+
+<div class="anno">
+  <b>标注交接稿 · 门店上架与估清</b> · 归属 <code>WP-04</code> · 覆盖 <code>F-016</code>、<code>F-017</code>、<code>F-018</code><br>
+  <b>这一页是「改完前厅马上生效」的源头</b>。任何一次可见性变更（上下架 / 估清 / 恢复）都在<b>同一个事务内</b>完成三件事：<br>
+  ① 改 <code>store_items</code>　② <b>递增本门店菜单版本号</b>　③ 写操作日志。事务提交后由 <code>F-019</code> 推送版本号，前厅拉全量。<br>
+  <b>版本号是这一页的核心</b>：没有版本号递增，前厅就发现不了变更。
+</div>
+
+<div class="card">
+  <h2>本店菜品 <span style="font-weight:400;color:#9ca3af;font-size:12px">前厅可见 = 菜品档案 ACTIVE 且 本店已上架 且 未估清 且 未过时令有效期</span></h2>
+
+  <table>
+    <thead>
+      <tr>
+        <th>菜品</th>
+        <th class="num">单价</th>
+        <th>时令有效期</th>
+        <th>上架</th>
+        <th>供应状态</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+
+      <tr data-f="F-016">
+        <td>
+          <b>宫保鸡丁</b> <span class="pill sea">时令</span>
+          <div class="tip">热菜 · 份 · 可选做法与忌口</div>
+        </td>
+        <td class="num">¥38.00</td>
+        <td>2026-12-01 ~ 2026-12-31</td>
+        <td><span class="sw on"></span> 已上架</td>
+        <td><span class="pill ok">可点</span></td>
+        <td>
+          <span class="btn" style="font-size:12px;padding:4px 10px">下架</span>
+          <span class="btn" style="font-size:12px;padding:4px 10px" data-f="F-017">估清</span>
+        </td>
+      </tr>
+
+      <tr data-f="F-017">
+        <td>
+          <b>清蒸鲈鱼</b>
+          <div class="tip">热菜 · 条</div>
+        </td>
+        <td class="num">¥68.00</td>
+        <td>—</td>
+        <td><span class="sw on"></span> 已上架</td>
+        <td>
+          <span class="pill so">已估清</span>
+          <div class="tip">原因：今日进货未到　操作人：张三　12-21 11:04</div>
+        </td>
+        <td>
+          <span class="btn" style="font-size:12px;padding:4px 10px">下架</span>
+          <span class="btn primary" style="font-size:12px;padding:4px 10px">恢复供应</span>
+        </td>
+      </tr>
+
+      <tr data-f="F-018">
+        <td>
+          <b>蟹粉狮子头</b> <span class="pill exp">已过时令</span>
+          <div class="tip">热菜 · 例</div>
+        </td>
+        <td class="num">¥52.00</td>
+        <td>2026-11-01 ~ <b>2026-12-20</b></td>
+        <td><span class="sw"></span> <span style="color:#9ca3af">已自动下架</span></td>
+        <td><span class="pill off">不可点</span></td>
+        <td>
+          <span class="btn" style="font-size:12px;padding:4px 10px">重新上架</span>
+          <span class="btn disabled" style="font-size:12px;padding:4px 10px" data-f="F-017">估清</span>
+        </td>
+      </tr>
+
+      <tr data-f="F-016">
+        <td>
+          <b>麻婆豆腐</b>
+          <div class="tip">热菜 · 份</div>
+        </td>
+        <td class="num">¥22.00</td>
+        <td>—</td>
+        <td><span class="sw on"></span> 已上架</td>
+        <td><span class="pill ok">可点</span></td>
+        <td>
+          <span class="btn" style="font-size:12px;padding:4px 10px">下架</span>
+          <span class="btn" style="font-size:12px;padding:4px 10px" data-f="F-017">估清</span>
+        </td>
+      </tr>
+
+      <tr data-f="F-016">
+        <td>
+          <b>蒜蓉时蔬</b>
+          <div class="tip">热菜 · 份</div>
+        </td>
+        <td class="num">¥18.00</td>
+        <td>—</td>
+        <td><span class="sw on"></span> 已上架</td>
+        <td><span class="pill ok">可点</span></td>
+        <td>
+          <span class="btn" style="font-size:12px;padding:4px 10px">下架</span>
+          <span class="btn" style="font-size:12px;padding:4px 10px" data-f="F-017">估清</span>
+        </td>
+      </tr>
+
+      <tr data-f="F-016">
+        <td>
+          <b>冰镇酸梅汤</b>
+          <div class="tip">饮品 · 杯</div>
+        </td>
+        <td class="num">¥12.00</td>
+        <td>—</td>
+        <td><span class="sw"></span> <span style="color:#9ca3af">未上架</span></td>
+        <td><span class="pill off">不可点</span></td>
+        <td>
+          <span class="btn primary" style="font-size:12px;padding:4px 10px">上架</span>
+          <span class="btn disabled" style="font-size:12px;padding:4px 10px" data-f="F-017">估清</span>
+        </td>
+      </tr>
+
+    </tbody>
+  </table>
+
+  <div class="tip" style="margin-top:10px">
+    「估清」按钮只在<b>已上架</b>时可用——未上架的菜品估清没有意义，接口会返回 <code>40912</code>「该菜品未在本店上架，无需估清」。
+  </div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>估清弹窗 <span style="font-weight:400;color:#9ca3af;font-size:12px">F-017</span></h2>
+    <div class="field">
+      <label>估清原因 <span style="color:#dc2626">*</span></label>
+      <input type="text" value="今日进货未到" readonly>
+      <div class="hint">1-100 位，必填。未填时接口返回 <code>40001</code>「请填写估清原因」。</div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn" style="flex:1">取消</button>
+      <button class="btn danger" style="flex:1">确认估清</button>
+    </div>
+    <div class="anno" style="margin-bottom:0">
+      估清是<b>目标状态幂等</b>的：重复提交同一估清不会产生第二次版本号递增之外的副作用。<br>
+      估清<b>不影响已下单订单</b>——已点出去的清蒸鲈鱼照常可结账。
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>变更后发生了什么 <span style="font-weight:400;color:#9ca3af;font-size:12px">F-019 / F-020</span></h2>
+    <table>
+      <tbody>
+        <tr><td style="width:90px">1. 事务内</td><td>改 <code>store_items.sold_out</code> + 原因 → <b>版本号 v87 → v88</b> → 写操作日志</td></tr>
+        <tr><td>2. 推送</td><td>向<b>本门店</b>在线收银端推 <code>{store_id, version: 88}</code>，<b>不含菜单内容</b></td></tr>
+        <tr><td>3. 拉取</td><td>收银端收到后调 <code>GET /api/v1/menu/full</code> 拉全量，界面刷新</td></tr>
+        <tr><td>4. 兜底</td><td>推送丢了也不怕：收银端<b>进入点餐前校验版本</b>，断线重连后<b>强制重拉</b></td></tr>
+        <tr><td>5. 底线</td><td>下单接口<b>服务端二次校验</b>，前端缓存过期也点不进去，返回 <code>40917</code></td></tr>
+      </tbody>
+    </table>
+    <div class="anno" style="margin-bottom:0">
+      <b>推送失败不回滚菜单变更</b>（<code>F-019</code>）。宁可推送丢失，也不能因为推送通道故障让菜单改不生效——正确性靠版本号兜底，不靠推送。
+    </div>
+  </div>
+</div>
+
+<div class="anno">
+  <b>时令菜到期自动下架</b>（<code>F-018</code>）<br>
+  · 判定基准是<b>门店所在时区的自然日</b>：<code>seasonal_to</code> <b>当日仍可点</b>，次日起不可点。上表「蟹粉狮子头」的 <code>seasonal_to = 2026-12-20</code>，今天 12-21 已自动下架。<br>
+  · 自动下架<b>不等同于归档</b>：菜品档案仍为 ACTIVE，人工「重新上架」可恢复。<br>
+  · <b>双保险</b>：定时任务负责落库，<b>点餐接口同时做实时有效期校验</b>——即使定时任务挂了，过期的时令菜也点不进去。<br>
+  · 单个菜品失败不影响其他菜品，失败的会在下次调度时重试；重复执行不产生额外副作用。
+</div>
+
+<div class="anno">
+  <b>权限差异</b>（同一页面，不同角色看到不同按钮）<br>
+  <span class="role-badge role-OWNER">OWNER</span>可上下架、可估清、可改价格、可维护菜品档案与分类<br>
+  <span class="role-badge role-MANAGER">MANAGER</span>可上下架、可估清，<b>仅本门店</b>；<b>不能改价格</b>，不能维护菜品档案<br>
+  <span class="role-badge role-CASHIER">CASHIER</span><b>只能估清与恢复</b>，上下架开关置灰不可用（<code>F-016</code> 验收：收银员可执行估清，但不可执行上下架）<br>
+  <span class="role-badge role-WAITER">WAITER</span>无此页权限<br>
+  <b>跨门店一律拒绝</b>：MANAGER 操作其他门店菜品返回 <code>40301</code>「无权限」。<b>其他门店的点餐界面完全不受影响</b>——每店一份 <code>store_items</code>、一个独立版本号。
+</div>
+
+<div class="anno">
+  <b>不在这一页做的事</b>（WP-04 <code>excluded</code>）<br>
+  菜品图片与富文本描述　·　多规格与加价项（如大份加价）　·　套餐与组合商品　·　<b>菜品库存数量</b>（只做估清，不做数量）　·　分门店差异化定价　·　菜单导入导出<br>
+  <b>库存数量刻意不做</b>：快餐门店的估清是「卖完了」这种粗粒度信号，做精确库存会引出损耗、盘点、负库存一整套问题，一期不值得。
+</div>
+
+</div>
+</body>
+</html>
