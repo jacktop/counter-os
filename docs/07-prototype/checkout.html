@@ -146,7 +146,8 @@ table.ex td.mono{font-family:Consolas,monospace}</style>
         <button class="btn primary" style="flex:2" data-f="F-035">结账</button>
       </div>
       <div class="tip" style="font-size:12px;color:#9ca3af;margin-top:8px">
-        「结账」按钮在 <code>paid_fen ≠ receivable_fen</code> 时<b>不可点</b>，接口同样拒绝并返回 <code>40927</code>「尚有未收金额」及尚欠金额。
+        「结账」按钮在 <code>paid_fen ≠ receivable_fen</code> 或订单无菜品时<b>不可点</b>。金额未结平接口返回 <code>40927</code>「尚有未收金额」及尚欠金额；空单结账返回 <code>40938</code>「订单没有菜品，不可结账」。<br>
+        尚欠金额为 0 时，现金 / 微信 / 支付宝 / 储值 / 挂账按钮均不可点。
       </div>
     </div>
 

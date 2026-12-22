@@ -66,6 +66,13 @@
               :disabled="offline && canOrder"
               @click="goOrder(table)"
             >{{ canOrder ? '加菜' : '订单' }}</button>
+            <button
+              v-if="table.status === 'ORDERED' && table.current_order_id && canOpenOrder && Number(table.line_count || 0) === 0"
+              class="board-btn"
+              type="button"
+              :disabled="offline"
+              @click="cancelEmpty(table)"
+            >取消空单</button>
           </div>
         </div>
       </div>
@@ -141,7 +148,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api/http';
 import { useAuthStore } from '../stores/auth';
 import { useConnectivity, setTerminalId, startHeartbeatLoop } from '../composables/useConnectivity';
@@ -259,6 +266,18 @@ async function unseat(table) {
     await loadBoard();
   } catch (err) {
     ElMessage.error(err.message);
+  }
+}
+
+async function cancelEmpty(table) {
+  try {
+    await ElMessageBox.confirm('确认取消空单并释放桌台？', '取消空单');
+    await api(`/api/v1/orders/${table.current_order_id}/cancel`, { method: 'POST', body: {} });
+    ElMessage.success('空单已取消，桌台已释放');
+    await loadBoard();
+  } catch (err) {
+    if (err === 'cancel' || err === 'close') return;
+    ElMessage.error(err.message || '取消失败');
   }
 }
 

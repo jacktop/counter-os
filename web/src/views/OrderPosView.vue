@@ -8,7 +8,15 @@
           {{ auth.user?.display_name }}　菜单版本 <span class="ver">v{{ localVersion || '-' }}</span>
         </div>
       </div>
-      <el-button size="small" @click="$router.push('/board')">返回看板</el-button>
+      <div>
+        <el-button
+          v-if="!hasLines"
+          size="small"
+          :disabled="offline"
+          @click="cancelEmpty"
+        >取消空单并关台</el-button>
+        <el-button size="small" @click="$router.push('/board')">返回看板</el-button>
+      </div>
     </div>
     <ScannerInput @scan="onScanMember" />
 
@@ -89,7 +97,7 @@
         <div style="display:flex;gap:8px;margin-top:14px">
           <el-button style="flex:1" @click="printKitchen">打印后厨单</el-button>
           <el-button style="flex:1" @click="$router.push(`/orders/${order.id}`)">订单详情</el-button>
-          <el-button type="primary" style="flex:1" :disabled="offline" @click="$router.push(`/checkout/${order.id}`)">去结账</el-button>
+          <el-button type="primary" style="flex:1" :disabled="offline || !hasLines" @click="$router.push(`/checkout/${order.id}`)">去结账</el-button>
         </div>
       </div>
     </div>
@@ -130,8 +138,8 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
-import { useRoute } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api, getToken } from '../api/http';
 import { useAuthStore } from '../stores/auth';
 import { enterOrdering, shouldIgnorePush, wsUrl } from '../menu/client';
@@ -142,6 +150,7 @@ import { useConnectivity, setLocalMenuVersion } from '../composables/useConnecti
 const auth = useAuthStore();
 const { offline } = useConnectivity();
 const route = useRoute();
+const router = useRouter();
 const blocked = ref(false);
 const localVersion = ref(null);
 const activeCategory = ref(null);
@@ -167,6 +176,7 @@ const visibleItems = computed(() => {
   const sold = soldOutItems.value.filter((item) => !activeCategory.value || item.category_id === activeCategory.value);
   return [...listed, ...sold];
 });
+const hasLines = computed(() => (order.lines || []).length > 0);
 const returnMax = computed(() => {
   if (!returnTarget.value) return 1;
   return returnTarget.value.quantity - returnTarget.value.returned_quantity;
@@ -247,6 +257,18 @@ async function submitAdd() {
   } catch (err) {
     ElMessage.error(err.message);
     await enterPage();
+  }
+}
+
+async function cancelEmpty() {
+  try {
+    await ElMessageBox.confirm('确认取消空单并释放桌台？', '取消空单');
+    await api(`/api/v1/orders/${order.id}/cancel`, { method: 'POST', body: {} });
+    ElMessage.success('空单已取消，桌台已释放');
+    router.push('/board');
+  } catch (err) {
+    if (err === 'cancel' || err === 'close') return;
+    ElMessage.error(err.message || '取消失败');
   }
 }
 

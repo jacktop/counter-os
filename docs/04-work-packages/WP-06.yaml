@@ -16,12 +16,14 @@ feature_ids:
   - F-025
   - F-026
   - F-027
+  - F-065
 terminal: web
 depends_on:
   - WP-05
 scope:
   implement:
     - 开台：校验班次与桌台状态，创建订单并回写桌台
+    - 取消空单并关台：仅无订单行且未收款的 OPEN 订单，权限同开台
     - 点餐下单与加菜：菜品可见性校验、单价快照、金额原子累加
     - 退菜：锁定订单行、累加退回数量、原子扣减订单金额
     - 订单查询与详情（按角色裁剪金额字段）
@@ -45,6 +47,7 @@ contract:
     - GET /api/v1/orders
     - GET /api/v1/orders/{id}
     - POST /api/v1/orders/{id}/print-kitchen
+    - POST /api/v1/orders/{id}/cancel
   entities:
     - Order
     - OrderLine
@@ -111,6 +114,16 @@ acceptance:
     - 未打印后厨单的订单行无法标记出品
     - 重复标记同一订单行不报错
     - 该状态不影响订单金额与结账
+  F-065:
+    - 取消成功后订单状态为 VOIDED，void_reason 为「空单取消」，settled_at 为空
+    - 取消成功后桌台状态回到 FREE，看板上不再显示该订单
+    - 已有菜品的订单取消空单被拒绝，返回 40938
+    - 已开始收款的订单取消空单被拒绝，返回 40938
+    - WAITER 调用取消空单接口返回 40301
+    - OWNER 调用取消空单接口返回 40301
+    - 跨门店调用取消空单接口返回 40301
+    - 空单取消后该单不计入营业报表与日结单的订单数与退单数
+    - 取消空单操作产生一条操作日志
 prototype:
   file: 07-prototype/order-pos.html
   usage: reference
@@ -127,3 +140,6 @@ done_when:
   - 同一订单行不会被打印两次后厨单
   - WAITER 查到的订单详情不含任何金额字段
   - order_no 按 ORD-YYYYMMDD-NNNN 生成且同门店内不重复
+  - 空单取消后订单为 VOIDED 且 settled_at 为空，桌台回到 FREE
+  - 已有菜品或已收款的订单取消空单被拒绝
+  - WAITER 与 OWNER 调用取消空单接口返回 40301

@@ -686,4 +686,63 @@ describe('WP-08 结账与支付', () => {
     const waiterSettle = await request(app).post(`/api/v1/orders/${settled.orderId}/settle`).set(auth(waiterToken)).send({});
     expect(waiterSettle.status).toBe(403);
   });
+
+  it('无明细订单不可结账，空单不进入营业报表', async () => {
+    const tableNo = `T${String(tableSeq).padStart(2, '0')}`;
+    tableSeq += 1;
+    const table = await request(app).post('/api/v1/tables').set(auth(managerToken))
+      .send({ store_id: storeA, area: '大厅', table_no: tableNo, seat_count: 4 });
+    await request(app).post(`/api/v1/tables/${table.body.data.id}/seat`).set(auth(cashierToken))
+      .send({ guest_count: 2 });
+    const opened = await request(app).post('/api/v1/orders').set(auth(cashierToken))
+      .set('Idempotency-Key', idem('empty-open'))
+      .send({ table_id: table.body.data.id });
+    expect(opened.status).toBe(200);
+    expect(opened.body.data.receivable_fen).toBe(0);
+
+    const emptySettle = await request(app).post(`/api/v1/orders/${opened.body.data.id}/settle`)
+      .set(auth(cashierToken))
+      .set('Idempotency-Key', idem('empty-settle'))
+      .send({});
+    expect(emptySettle.status).toBe(409);
+    expect(emptySettle.body.message).toMatch(/没有菜品|不可结账/);
+
+    const still = await pool.query('SELECT status FROM orders WHERE id = $1', [opened.body.data.id]);
+    expect(still.rows[0].status).toBe('OPEN');
+    const tableAfter = await pool.query(
+      'SELECT status, current_order_id FROM dining_tables WHERE id = $1',
+      [table.body.data.id]
+    );
+    expect(tableAfter.rows[0].status).toBe('ORDERED');
+    expect(Number(tableAfter.rows[0].current_order_id)).toBe(opened.body.data.id);
+
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+    const report = await request(app)
+      .get(`/api/v1/reports/daily?store_id=${storeA}&date_from=${today}&date_to=${today}`)
+      .set(auth(ownerToken));
+    expect(report.status).toBe(200);
+    const emptyCounted = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM orders WHERE id = $1 AND status = 'SETTLED'`,
+      [opened.body.data.id]
+    );
+    expect(emptyCounted.rows[0].n).toBe(0);
+    expect(Number(report.body.data.order_count)).toBeGreaterThan(0);
+    const settledEmpty = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM orders
+        WHERE store_id = $1 AND status = 'SETTLED' AND receivable_fen = 0
+          AND NOT EXISTS (SELECT 1 FROM order_lines WHERE order_id = orders.id)`,
+      [storeA]
+    );
+    expect(settledEmpty.rows[0].n).toBe(0);
+  });
+
+  it('结账页在尚欠为 0 时禁用收款，无明细时禁用结账', () => {
+    const checkout = fs.readFileSync(path.join(ROOT, 'web/src/views/CheckoutView.vue'), 'utf8');
+    const pos = fs.readFileSync(path.join(ROOT, 'web/src/views/OrderPosView.vue'), 'utf8');
+    expect(checkout).toMatch(/:disabled="offline \|\| owed <= 0"/);
+    expect(checkout).toMatch(/if \(owed\.value <= 0\)/);
+    expect(checkout).toMatch(/hasLines/);
+    expect(checkout).toMatch(/:disabled="owed > 0 \|\| offline \|\| !hasLines"/);
+    expect(pos).toMatch(/:disabled="offline \|\| !hasLines"/);
+  });
 });

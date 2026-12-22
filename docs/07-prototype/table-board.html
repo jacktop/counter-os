@@ -17,7 +17,7 @@
 </div>
 
 <div class="anno">
-  <b>标注交接稿 · 桌台看板</b> · 归属 <code>WP-03</code> · 覆盖 <code>F-010</code>、<code>F-011</code><br>
+  <b>标注交接稿 · 桌台看板</b> · 归属 <code>WP-03</code> / <code>WP-06</code> · 覆盖 <code>F-010</code>、<code>F-011</code>、<code>F-065</code><br>
   <b>关键约束</b>：看板<b>不返回任何金额字段</b>。WAITER 也能看这张页，所以订单只显示订单号与菜品状态，不显示金额。<br>
   <b>状态三色</b>：灰 = FREE 可带位　黄 = SEATED 已带位待开台　红 = ORDERED 已开台点餐中。
 </div>
@@ -52,8 +52,11 @@
 
     <div class="tbl ORDERED" data-f="F-011">
       <div class="no">A05</div>
-      <div class="st">ORD-20261221-0008</div>
-      <div style="margin-top:8px"><span class="btn" style="font-size:12px;padding:4px 10px">加菜 / 结账</span></div>
+      <div class="st">ORD-20261221-0008 · 空单</div>
+      <div style="margin-top:8px">
+        <span class="btn" style="font-size:12px;padding:4px 10px">加菜</span>
+        <span class="btn" style="font-size:12px;padding:4px 10px" data-f="F-065">取消空单</span>
+      </div>
     </div>
 
     <div class="tbl FREE">
@@ -91,9 +94,16 @@
 </div>
 
 <div class="anno">
+  <b>取消空单</b>（<code>F-065</code>）<br>
+  仅 <code>ORDERED</code> 且 <code>line_count = 0</code> 的桌台显示「取消空单」。<br>
+  权限与开台相同：仅本门店 <code>MANAGER</code> / <code>CASHIER</code> 可见可点；<code>WAITER</code>、<code>OWNER</code> 看不到该按钮，调用接口返回 <code>40301</code>。<br>
+  确认后订单转 <code>VOIDED</code>（原因「空单取消」），桌台回到 <code>FREE</code>。已有菜品的订单不显示该按钮，接口返回 <code>40938</code>。
+</div>
+
+<div class="anno">
   <b>权限差异</b>（同一页面，不同角色看到不同内容）<br>
-  <span class="role-badge role-WAITER">WAITER</span>可带位、可看状态；<b>无「开台」「加菜/结账」按钮</b>；订单信息只有订单号<br>
-  <span class="role-badge role-CASHIER">CASHIER</span>可带位、可开台、可加菜结账<br>
+  <span class="role-badge role-WAITER">WAITER</span>可带位、可看状态；<b>无「开台」「加菜/结账」「取消空单」按钮</b>；订单信息只有订单号<br>
+  <span class="role-badge role-CASHIER">CASHIER</span>可带位、可开台、可加菜结账、可取消空单<br>
   <span class="role-badge role-MANAGER">MANAGER</span>同上，另可维护桌台档案<br>
   <span class="role-badge role-OWNER">OWNER</span>可切换门店查看看板，但不能在收银台操作
 </div>

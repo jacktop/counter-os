@@ -287,6 +287,7 @@
       "rules": [
         "日结单按门店与营业日唯一，一个营业日一张",
         "汇总只统计 SETTLED 订单与 SUCCESS 支付，退单单独统计",
+        "退单只统计已结账后作废的订单（VOIDED 且 settled_at 非空）；空单取消产生的 VOIDED 且 settled_at 为空的订单不计入订单数与退单数",
         "自动生成的日结单状态为 AUTO，需人工确认",
         "生成失败不影响门店继续营业"
       ],
@@ -446,6 +447,7 @@
           "日结单的各支付方式合计等于当日全部 SUCCESS 支付记录的分方式汇总",
           "日结单的应收合计等于当日全部 SETTLED 订单的 receivable_fen 之和",
           "退单数量与冲正金额单独统计，不混入实收",
+          "空单取消产生的作废订单不计入日结单订单数与退单数",
           "一个营业日只生成一张日结单，重复执行不产生第二张",
           "自动生成的日结单状态为 AUTO，需人工确认",
           "生成任务失败时门店仍可继续营业",
@@ -598,7 +600,8 @@
       "rules": [
         "报表数据来源为订单与支付记录的实时聚合，不依赖日结单",
         "报表中的储值抵扣金额属于营业数据，不受储值数据隔离限制",
-        "MANAGER 与 CASHIER 只能看本门店，CASHIER 无报表权限"
+        "MANAGER 与 CASHIER 只能看本门店，CASHIER 无报表权限",
+        "订单数只统计 SETTLED 订单；退单只统计已结账后作废的订单，空单取消不计入订单数与退单数"
       ],
       "depends_on": [
         "F-035"
@@ -688,6 +691,7 @@
           "支付方式构成等于该范围内各方式 SUCCESS 支付记录的汇总",
           "客单价等于营业额除以订单数，订单数为 0 时显示为 0 而非报错",
           "退单数量与金额单独列出，不计入营业额",
+          "空单取消产生的作废订单不计入报表订单数与退单数",
           "MANAGER 只能查到本门店数据",
           "报表在手机浏览器上可正常展示，宽度自适应",
           "报表中的储值抵扣金额可见，但不含任何会员储值余额"
@@ -1276,7 +1280,7 @@
         "exceptions": [
           {
             "case": "心跳连续 3 次失败",
-            "handling": "界面顶部显示红色断网横幅，禁用开台、下单、结账按钮",
+            "handling": "界面顶部显示红色断网横幅，禁用开台、下单、结账、取消空单按钮",
             "code": "50010",
             "user_message": "网络已断开，暂时无法收银，请检查网络"
           },
@@ -1300,11 +1304,190 @@
         },
         "acceptance": [
           "心跳连续 3 次失败后界面显示断网提示",
-          "断网期间开台、下单、结账按钮不可点击",
+          "断网期间开台、下单、结账、取消空单按钮不可点击",
           "断网期间不发起任何写请求",
           "恢复连接后自动解除限制并重新拉取菜单",
           "断网提示为显式横幅，不会静默失败",
           "已结账的订单数据不因断网丢失"
+        ]
+      }
+    },
+    {
+      "id": "F-065",
+      "module": "点餐与订单",
+      "name": "取消空单并关台",
+      "desc": "开台后尚未点菜、客人离开时，店长或收银员取消空单并释放桌台。",
+      "status": "active",
+      "source": "对话",
+      "evidence": "（用户原话）实现 “取消空单并关台” 的操作，注意该功能的权限。",
+      "entities": [
+        "E-008",
+        "E-009",
+        "E-003"
+      ],
+      "rules": [
+        "仅 OPEN 状态且没有任何订单行、且尚未收款的订单可取消",
+        "取消后订单状态为 VOIDED，void_reason 固定为「空单取消」，settled_at 保持为空",
+        "取消后桌台状态回到 FREE，current_order_id 置空",
+        "已有菜品或已开始收款的订单不可取消空单",
+        "取消空单不走退单审批，与已结账后退单作废是两条路径",
+        "空单取消产生的 VOIDED 订单不计入营业报表与日结单的订单数、退单数",
+        "权限与开台、结账相同：仅本门店 MANAGER 与 CASHIER 可操作"
+      ],
+      "depends_on": [
+        "F-021"
+      ],
+      "impl": [
+        {
+          "kind": "api",
+          "ref": "POST /api/v1/orders/{id}/cancel"
+        },
+        {
+          "kind": "page",
+          "ref": "web/src/views/TableBoardView.vue"
+        },
+        {
+          "kind": "page",
+          "ref": "web/src/views/OrderPosView.vue"
+        },
+        {
+          "kind": "page",
+          "ref": "web/src/views/OrderDetailView.vue"
+        }
+      ],
+      "detail": {
+        "roles": [
+          {
+            "role": "OWNER",
+            "allowed": false,
+            "note": "老板不在收银台操作"
+          },
+          {
+            "role": "MEMBER_OWNER",
+            "allowed": false
+          },
+          {
+            "role": "MANAGER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "CASHIER",
+            "allowed": true,
+            "note": "仅本门店"
+          },
+          {
+            "role": "WAITER",
+            "allowed": false,
+            "note": "服务员只带位，不取消空单"
+          }
+        ],
+        "fields": [
+          {
+            "entity": "E-008",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "OPEN → VOIDED"
+          },
+          {
+            "entity": "E-008",
+            "name": "void_reason",
+            "type": "string",
+            "required": true,
+            "constraint": "固定为「空单取消」"
+          },
+          {
+            "entity": "E-008",
+            "name": "voided_by",
+            "type": "integer",
+            "required": true
+          },
+          {
+            "entity": "E-008",
+            "name": "voided_at",
+            "type": "datetime",
+            "required": true
+          },
+          {
+            "entity": "E-003",
+            "name": "status",
+            "type": "enum",
+            "required": true,
+            "constraint": "ORDERED → FREE"
+          }
+        ],
+        "state_flow": [
+          {
+            "from": "OPEN",
+            "to": "VOIDED",
+            "trigger": "取消空单",
+            "reversible": false,
+            "note": "仅无订单行且未收款的 OPEN 订单；不经审批"
+          },
+          {
+            "from": "ORDERED",
+            "to": "FREE",
+            "trigger": "取消空单成功",
+            "reversible": false,
+            "note": "桌台 current_order_id 置空"
+          }
+        ],
+        "exceptions": [
+          {
+            "case": "订单已有菜品",
+            "handling": "拒绝",
+            "code": "40938",
+            "user_message": "订单已有菜品，不可取消空单"
+          },
+          {
+            "case": "订单已开始收款",
+            "handling": "拒绝",
+            "code": "40938",
+            "user_message": "订单已开始收款，不可取消空单"
+          },
+          {
+            "case": "订单已结账或已作废",
+            "handling": "拒绝",
+            "code": "40919",
+            "user_message": "订单已结账或已作废"
+          },
+          {
+            "case": "调用方为 WAITER、OWNER 或 MEMBER_OWNER",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          },
+          {
+            "case": "订单不属于调用方所在门店",
+            "handling": "拒绝",
+            "code": "40301",
+            "user_message": "无权限"
+          }
+        ],
+        "concurrency": {
+          "touches_critical": true,
+          "critical_resources": [
+            "orders.status",
+            "dining_tables.status",
+            "dining_tables.current_order_id"
+          ],
+          "transaction_boundary": "单个事务内：锁定订单 → 校验 OPEN、未收款、无订单行 → 条件更新 orders.status 为 VOIDED → 释放桌台 → 写操作日志",
+          "lock_scope": "按 order_id 与 table_id 行级锁定；订单状态更新用条件 UPDATE（WHERE status='OPEN'）防止重复取消",
+          "idempotent": true,
+          "idempotency_key": "重复取消命中条件 UPDATE 影响行数为 0，返回 40919",
+          "on_failure": "整体回滚，订单保持 OPEN，桌台保持 ORDERED"
+        },
+        "acceptance": [
+          "取消成功后订单状态为 VOIDED，void_reason 为「空单取消」，settled_at 为空",
+          "取消成功后桌台状态回到 FREE，看板上不再显示该订单",
+          "已有菜品的订单取消空单被拒绝，返回 40938",
+          "已开始收款的订单取消空单被拒绝，返回 40938",
+          "WAITER 调用取消空单接口返回 40301",
+          "OWNER 调用取消空单接口返回 40301",
+          "跨门店调用取消空单接口返回 40301",
+          "空单取消后该单不计入营业报表与日结单的订单数与退单数",
+          "取消空单操作产生一条操作日志"
         ]
       }
     }

@@ -5,6 +5,11 @@
       <div>
         <el-button v-if="canOrder && order.status === 'OPEN'" size="small" @click="$router.push(`/pos/${order.id}`)">继续点餐</el-button>
         <el-button v-if="canOrder && order.status === 'OPEN'" size="small" type="primary" @click="$router.push(`/checkout/${order.id}`)">结账</el-button>
+        <el-button
+          v-if="canOrder && order.status === 'OPEN' && !(order.lines || []).length"
+          size="small"
+          @click="cancelEmpty"
+        >取消空单并关台</el-button>
         <el-button v-if="canOrder && order.status === 'SETTLED'" size="small" type="primary" @click="reprintReceipt">重打小票</el-button>
         <el-button v-if="canOrder && order.status === 'SETTLED'" size="small" @click="applyOrder('void-order')">申请退单</el-button>
         <el-button v-if="canOrder && order.status === 'SETTLED'" size="small" @click="applyOrder('reopen-order')">申请重开</el-button>
@@ -64,14 +69,15 @@
 
 <script setup>
 import { computed, onMounted, reactive } from 'vue';
-import { useRoute } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api/http';
 import { useAuthStore } from '../stores/auth';
 import { printReceiptPayload } from '../receipt-print';
 
 const auth = useAuthStore();
 const route = useRoute();
+const router = useRouter();
 const order = reactive({ id: null, lines: [] });
 const showMoney = computed(() => auth.role !== 'WAITER');
 const canOrder = computed(() => ['MANAGER', 'CASHIER'].includes(auth.role));
@@ -107,6 +113,18 @@ async function applyOrder(kind) {
     ElMessage.success('申请已提交');
   } catch (err) {
     ElMessage.error(err.message);
+  }
+}
+
+async function cancelEmpty() {
+  try {
+    await ElMessageBox.confirm('确认取消空单并释放桌台？', '取消空单');
+    await api(`/api/v1/orders/${order.id}/cancel`, { method: 'POST', body: {} });
+    ElMessage.success('空单已取消，桌台已释放');
+    router.push('/board');
+  } catch (err) {
+    if (err === 'cancel' || err === 'close') return;
+    ElMessage.error(err.message || '取消失败');
   }
 }
 

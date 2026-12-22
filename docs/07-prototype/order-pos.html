@@ -27,7 +27,7 @@
 </div>
 
 <div class="anno">
-  <b>标注交接稿 · 点餐收银</b> · 归属 <code>WP-06</code> · 覆盖 <code>F-022</code>、<code>F-023</code>、<code>F-024</code>、<code>F-025</code><br>
+  <b>标注交接稿 · 点餐收银</b> · 归属 <code>WP-06</code> · 覆盖 <code>F-022</code>、<code>F-023</code>、<code>F-024</code>、<code>F-025</code>、<code>F-065</code><br>
   左栏点餐，右栏订单。右栏金额<b>实时重算</b>，每一次加菜退菜后都要与后端一致。<br>
   <b>菜单版本号</b>显示在顶栏：进入本页前必须校验，落后则重新拉取（<code>F-020</code>）。
 </div>
@@ -138,6 +138,9 @@
       <div style="display:flex;gap:8px;margin-top:14px">
         <button class="btn" style="flex:1" data-f="F-026">打印后厨单</button>
         <button class="btn primary" style="flex:2" data-f="F-035">去结账</button>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:#6b7280">
+        无菜品时「去结账」不可点；空单显示「取消空单并关台」（<code>F-065</code>），仅 MANAGER / CASHIER 可操作。
       </div>
     </div>
 

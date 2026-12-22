@@ -77,7 +77,7 @@ async function aggregateDay(store, businessDate, db, { forUpdate = false } = {})
     const day = orderBusinessDate(order, cutoff);
     if (day !== businessDate) continue;
     if (order.status === 'SETTLED') settled.push(order);
-    if (order.status === 'VOIDED') voided.push(order);
+    if (order.status === 'VOIDED' && order.settled_at) voided.push(order);
   }
   const settledIds = new Set(settled.map((row) => Number(row.id)));
   const voidedIds = new Set(voided.map((row) => Number(row.id)));

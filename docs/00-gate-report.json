@@ -31,7 +31,7 @@
     {
       "id": "G4",
       "name": "活跃功能数",
-      "value": 64,
+      "value": 65,
       "threshold": 120,
       "pass": true
     },

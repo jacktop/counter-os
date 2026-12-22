@@ -480,7 +480,7 @@
       "status": "active", "source": "对话",
       "evidence": "（用户原话）客人到店，服务员带位，收银员开台点餐。",
       "entities": ["E-003", "E-008"],
-      "rules": ["看板只读，不产生任何状态变更"],
+      "rules": ["看板只读，不产生任何状态变更", "ORDERED 桌台返回当前订单的订单行数量 line_count，供判断是否为空单"],
       "depends_on": ["F-009"],
       "impl": [{ "kind": "api", "ref": "GET /api/v1/tables/board" }],
       "detail": {
@@ -494,7 +494,8 @@
         "fields": [
           { "entity": "E-003", "name": "status", "type": "enum", "required": true, "constraint": "FREE / SEATED / ORDERED" },
           { "entity": "E-003", "name": "guest_count", "type": "integer", "required": false },
-          { "entity": "E-008", "name": "order_no", "type": "string", "required": false, "constraint": "ORDERED 状态时返回" }
+          { "entity": "E-008", "name": "order_no", "type": "string", "required": false, "constraint": "ORDERED 状态时返回" },
+          { "entity": "E-008", "name": "line_count", "type": "integer", "required": false, "constraint": "ORDERED 状态时返回当前订单的订单行数量，空单为 0" }
         ],
         "state_flow": [],
         "exceptions": [
@@ -509,6 +510,7 @@
         "acceptance": [
           "看板中每张桌台的状态与数据库中的实际状态一致",
           "ORDERED 状态的桌台显示关联订单号",
+          "ORDERED 空单桌台的 line_count 为 0",
           "看板不返回订单金额、支付方式、会员信息",
           "WAITER 看到的看板不含任何金额字段",
           "MANAGER 查询其他门店看板返回 40301"

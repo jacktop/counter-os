@@ -403,6 +403,45 @@ async function listOrders(query, pagination, actor, pool) {
   };
 }
 
+async function cancelEmptyOrder(orderId, actor, ip, pool) {
+  assertStoreWriter(actor, ['MANAGER', 'CASHIER']);
+  return withTransaction(async (client) => {
+    const order = await ordersRepo.lockById(orderId, client);
+    if (!order) {
+      throw appError('NOT_FOUND', '订单不存在');
+    }
+    assertOrderStore(order, actor);
+    if (order.status !== 'OPEN') {
+      throw appError('ORDER_NOT_OPEN', '订单已结账或已作废');
+    }
+    if (Number(order.paid_fen) > 0) {
+      throw appError('ORDER_STATUS', '订单已开始收款，不可取消空单');
+    }
+    const lines = await ordersRepo.listLines(orderId, client);
+    if (lines.length) {
+      throw appError('ORDER_STATUS', '订单已有菜品，不可取消空单');
+    }
+    const cancelled = await ordersRepo.markEmptyCancelled(orderId, actor.id, '空单取消', client);
+    if (!cancelled) {
+      throw appError('ORDER_NOT_OPEN', '订单已结账或已作废');
+    }
+    if (order.table_id) {
+      await ordersRepo.releaseTable(order.table_id, client);
+    }
+    await writeLog({
+      userId: actor.id,
+      storeId: order.store_id,
+      action: 'ORDER_CANCEL',
+      targetType: 'ORDER',
+      targetId: orderId,
+      detail: { order_no: order.order_no, table_id: order.table_id, reason: '空单取消' },
+      ip
+    }, client);
+    cancelled.table_no = order.table_no || null;
+    return toPublicOrder(cancelled, [], actor);
+  }, pool);
+}
+
 async function getOrder(id, actor, pool) {
   if (!['OWNER', 'MANAGER', 'CASHIER', 'WAITER'].includes(actor.role)) {
     throw appError('FORBIDDEN');
@@ -526,6 +565,7 @@ module.exports = {
   getOrder,
   printKitchen,
   markServed,
+  cancelEmptyOrder,
   MONEY_ORDER_FIELDS,
   MONEY_LINE_FIELDS
 };

@@ -36,6 +36,7 @@ function toBoardTable(row) {
   if (row.status === 'ORDERED' && row.order_no) {
     item.order_no = row.order_no;
     item.current_order_id = row.current_order_id;
+    item.line_count = Number(row.line_count || 0);
   }
   return item;
 }
@@ -78,7 +79,10 @@ async function listTables({ page, pageSize, storeId, selectable }, db) {
 async function listBoard(storeId, db) {
   const { rows } = await db.query(
     `SELECT t.id, t.store_id, t.area, t.table_no, t.seat_count, t.status,
-            t.seated_at, t.guest_count, t.current_order_id, o.order_no
+            t.seated_at, t.guest_count, t.current_order_id, o.order_no,
+            COALESCE((
+              SELECT COUNT(*)::int FROM order_lines l WHERE l.order_id = t.current_order_id
+            ), 0) AS line_count
        FROM dining_tables t
        LEFT JOIN orders o ON o.id = t.current_order_id
       WHERE t.store_id = $1 AND t.enabled = TRUE

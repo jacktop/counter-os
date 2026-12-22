@@ -120,6 +120,24 @@ async function lockTable(tableId, db) {
   return rows[0] || null;
 }
 
+async function markEmptyCancelled(orderId, voidedBy, reason, db) {
+  const { rows } = await db.query(
+    `UPDATE orders
+        SET status = 'VOIDED',
+            voided_by = $2,
+            voided_at = NOW(),
+            void_reason = $3,
+            updated_at = NOW()
+      WHERE id = $1 AND status = 'OPEN'
+      RETURNING id, order_no, status, member_id, store_id, table_id, shift_id,
+                guest_count, gross_fen, discount_type, discount_fen, rounding_fen,
+                receivable_fen, paid_fen, debt_fen, opened_by, settled_by, settled_at,
+                voided_by, voided_at, void_reason, idempotency_key, created_at, updated_at`,
+    [orderId, voidedBy, reason]
+  );
+  return rows[0] || null;
+}
+
 async function markVoided(orderId, voidedBy, reason, db) {
   const { rows } = await db.query(
     `UPDATE orders
@@ -412,6 +430,7 @@ module.exports = {
   findTable,
   lockTable,
   markVoided,
+  markEmptyCancelled,
   insertLine,
   addGross,
   subtractGross,

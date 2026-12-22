@@ -39,15 +39,15 @@
         <div class="card">
           <h2>支付方式</h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <el-button :disabled="offline" @click="openPay('CASH')">现金</el-button>
-            <el-button :disabled="offline" @click="openPay('WECHAT')">微信</el-button>
-            <el-button :disabled="offline" @click="openPay('ALIPAY')">支付宝</el-button>
-            <el-button :disabled="offline" @click="openPay('STORED')">储值</el-button>
-            <el-button :disabled="offline" @click="openDebt">挂账申请</el-button>
+            <el-button :disabled="offline || owed <= 0" @click="openPay('CASH')">现金</el-button>
+            <el-button :disabled="offline || owed <= 0" @click="openPay('WECHAT')">微信</el-button>
+            <el-button :disabled="offline || owed <= 0" @click="openPay('ALIPAY')">支付宝</el-button>
+            <el-button :disabled="offline || owed <= 0" @click="openPay('STORED')">储值</el-button>
+            <el-button :disabled="offline || owed <= 0" @click="openDebt">挂账申请</el-button>
           </div>
           <p style="margin-top:12px">已收 ¥{{ money(order.paid) }}</p>
           <p>尚欠 ¥{{ money(owed) }}</p>
-          <el-button type="primary" style="width:100%;margin-top:8px" :disabled="owed > 0 || offline" @click="settle">结账</el-button>
+          <el-button type="primary" style="width:100%;margin-top:8px" :disabled="owed > 0 || offline || !hasLines" @click="settle">结账</el-button>
         </div>
 
         <div class="card" style="margin-top:12px">
@@ -122,6 +122,7 @@ const payForm = reactive({ method: 'CASH', amount: '', tendered: '', channel_ref
 const debtForm = reactive({ amount: '', reason: '' });
 
 const owed = computed(() => Math.max(0, Number(order.receivable || 0) - Number(order.paid || 0)));
+const hasLines = computed(() => (order.lines || []).length > 0);
 const payTitle = computed(() => ({ CASH: '现金支付', WECHAT: '微信记账', ALIPAY: '支付宝记账', STORED: '储值支付' }[payForm.method]));
 
 function money(value) {
@@ -151,6 +152,10 @@ async function doRounding() {
 }
 
 function openDebt() {
+  if (owed.value <= 0) {
+    ElMessage.warning('当前没有待收金额');
+    return;
+  }
   debtForm.amount = owed.value.toFixed(2);
   debtForm.reason = '';
   debtVisible.value = true;
@@ -170,6 +175,10 @@ async function submitDebt() {
 }
 
 function openPay(method) {
+  if (owed.value <= 0) {
+    ElMessage.warning('当前没有待收金额');
+    return;
+  }
   payForm.method = method;
   payForm.amount = owed.value.toFixed(2);
   payForm.tendered = owed.value.toFixed(2);

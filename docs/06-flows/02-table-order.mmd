@@ -1,5 +1,5 @@
 %% 带位开台与点餐加退菜
-%% 覆盖 F-010 / F-021 / F-022 / F-023 / F-024
+%% 覆盖 F-010 / F-021 / F-022 / F-023 / F-024 / F-065
 %% 依据 03-implementation-spec.md §3.9 事务边界
 flowchart TD
     A[服务员带位] --> B[POST /tables/{id}/seat]
@@ -14,8 +14,15 @@ flowchart TD
     J -- 影响 0 行 --> K[40913 / 40914]
     J -- 影响 1 行 --> L[插入 orders<br/>status = OPEN 金额全 0]
     L --> M[回写桌台 current_order_id<br/>桌台 ORDERED]
-    M --> N[点餐下单 / 加菜]
-    N --> O[POST /orders/{id}/lines]
+    M --> N{客人未点菜离开?}
+    N -- 是 --> N1[店长或收银员取消空单]
+    N1 --> N2[POST /orders/{id}/cancel]
+    N2 --> N3{OPEN 且无订单行<br/>且未收款?}
+    N3 -- 否 --> N4[40938 / 40919 / 40301]
+    N3 -- 是 --> N5[条件 UPDATE orders<br/>SET status = VOIDED<br/>void_reason = 空单取消]
+    N5 --> N6[释放桌台 FREE<br/>不计入报表订单数与退单数]
+    N -- 否 --> N7[点餐下单 / 加菜]
+    N7 --> O[POST /orders/{id}/lines]
     O --> P{订单 status = OPEN?}
     P -- 否 --> Q[40919 订单已结账]
     P -- 是 --> R{菜品在本店可见?<br/>已上架 AND 未估清 AND 未过期}
@@ -37,4 +44,6 @@ flowchart TD
     style Q fill:#ffe0e0
     style S fill:#ffe0e0
     style Z fill:#ffe0e0
+    style N4 fill:#ffe0e0
+    style N6 fill:#e0ffe0
     style AC fill:#e0ffe0

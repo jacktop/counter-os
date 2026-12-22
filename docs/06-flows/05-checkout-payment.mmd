@@ -37,7 +37,9 @@ flowchart TD
     T -- 是 --> V[POST /orders/{id}/settle]
 
     V --> W[事务开始<br/>锁定订单]
-    W --> X{paid = receivable?}
+    W --> W1{订单有菜品?}
+    W1 -- 否 --> W2[40938 订单没有菜品，不可结账]
+    W1 -- 是 --> X{paid = receivable?}
     X -- 否 --> Y[40927 尚有未收金额]
     X -- 是 --> Z[条件 UPDATE orders<br/>SET status = SETTLED<br/>WHERE status = OPEN]
     Z --> AA[释放桌台<br/>FREE + current_order_id = NULL]
@@ -54,6 +56,7 @@ flowchart TD
     style H fill:#ffe0e0
     style J fill:#ffe0e0
     style N2 fill:#ffe0e0
+    style W2 fill:#ffe0e0
     style Y fill:#ffe0e0
     style AH fill:#fff4e0
     style AI fill:#e0ffe0

@@ -181,6 +181,20 @@ function createOrdersRouter(pool, auth) {
     }
   });
 
+  router.post('/orders/:id/cancel', auth, requireRole('MANAGER', 'CASHIER'), async (req, res, next) => {
+    try {
+      const data = await ordersService.cancelEmptyOrder(
+        parseId(req.params.id),
+        req.user,
+        clientIp(req),
+        pool
+      );
+      res.status(200).json({ code: 0, message: 'ok', data });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/orders/:id/settle', auth, requireRole('MANAGER', 'CASHIER'), async (req, res, next) => {
     try {
       const data = await checkoutService.settleOrder(

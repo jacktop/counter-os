@@ -32,7 +32,7 @@ flowchart TD
     T -- 否 --> V[事务开始]
     V --> W[汇总该营业日 SETTLED 订单<br/>与 SUCCESS 支付]
     W --> X[分方式汇总<br/>cash / wechat / alipay<br/>stored / debt]
-    X --> Y[单独统计退单数与冲正金额]
+    X --> Y[单独统计已结账后作废的退单<br/>空单取消不计入订单数与退单数]
     Y --> Z[插入 daily_settlements<br/>status = AUTO]
     Z --> AA[事务提交]
 

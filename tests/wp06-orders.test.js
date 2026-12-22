@@ -489,4 +489,99 @@ describe('WP-06 点餐与订单', () => {
     expect(ret.body.code).toBe(40919);
     expect(ret.body.message).toBe('订单已结账，退菜需走退单审批');
   });
+
+  it('取消空单并关台：收银员/店长可操作，服务员和老板不可操作', async () => {
+    const created = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: 'A09', seat_count: 4 });
+    const tableId = created.body.data.id;
+    await seat(tableId, cashierAToken);
+    const opened = await openOrder(tableId, cashierAToken);
+    expect(opened.status).toBe(200);
+    const orderId = opened.body.data.id;
+
+    const waiterDenied = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(waiterAToken)).send({});
+    expect(waiterDenied.status).toBe(403);
+    expect(waiterDenied.body.code).toBe(40301);
+
+    const ownerDenied = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(ownerToken)).send({});
+    expect(ownerDenied.status).toBe(403);
+    expect(ownerDenied.body.code).toBe(40301);
+
+    const memberDenied = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(memberToken)).send({});
+    expect(memberDenied.status).toBe(403);
+    expect(memberDenied.body.code).toBe(40301);
+
+    const crossDenied = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(managerBToken)).send({});
+    expect(crossDenied.status).toBe(403);
+    expect(crossDenied.body.code).toBe(40301);
+
+    const stillOpen = await pool.query('SELECT status FROM orders WHERE id = $1', [orderId]);
+    expect(stillOpen.rows[0].status).toBe('OPEN');
+
+    const key = idem('cancel-empty');
+    const cancelled = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(cashierAToken))
+      .set('Idempotency-Key', key)
+      .send({});
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.data.status).toBe('VOIDED');
+    expect(cancelled.body.data.void_reason).toBe('空单取消');
+
+    const replay = await request(app).post(`/api/v1/orders/${orderId}/cancel`)
+      .set(auth(cashierAToken))
+      .set('Idempotency-Key', key)
+      .send({});
+    expect(replay.status).toBe(200);
+    expect(replay.body.data.id).toBe(orderId);
+
+    const table = await pool.query(
+      'SELECT status, current_order_id FROM dining_tables WHERE id = $1',
+      [tableId]
+    );
+    expect(table.rows[0].status).toBe('FREE');
+    expect(table.rows[0].current_order_id).toBeNull();
+
+    const logs = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'ORDER_CANCEL' AND target_id = $1`,
+      [String(orderId)]
+    );
+    expect(logs.rows[0].n).toBe(1);
+
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+    const report = await request(app)
+      .get(`/api/v1/reports/daily?store_id=${storeA}&date_from=${today}&date_to=${today}`)
+      .set(auth(ownerToken));
+    expect(report.status).toBe(200);
+    expect(Number(report.body.data.void_count)).toBe(0);
+    const cancelledInReport = await pool.query(
+      `SELECT status, settled_at FROM orders WHERE id = $1`,
+      [orderId]
+    );
+    expect(cancelledInReport.rows[0].status).toBe('VOIDED');
+    expect(cancelledInReport.rows[0].settled_at).toBeNull();
+
+    const managerTable = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: 'A10', seat_count: 2 });
+    await seat(managerTable.body.data.id, managerAToken);
+    const managerOpen = await openOrder(managerTable.body.data.id, managerAToken);
+    const managerCancel = await request(app).post(`/api/v1/orders/${managerOpen.body.data.id}/cancel`)
+      .set(auth(managerAToken)).send({});
+    expect(managerCancel.status).toBe(200);
+
+    const linedTable = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: 'A11', seat_count: 2 });
+    await seat(linedTable.body.data.id, cashierAToken);
+    const linedOpen = await openOrder(linedTable.body.data.id, cashierAToken);
+    const added = await request(app).post(`/api/v1/orders/${linedOpen.body.data.id}/lines`)
+      .set(auth(cashierAToken)).send({ item_id: itemMain, quantity: 1 });
+    expect(added.status).toBe(200);
+    const linedCancel = await request(app).post(`/api/v1/orders/${linedOpen.body.data.id}/cancel`)
+      .set(auth(cashierAToken)).send({});
+    expect(linedCancel.status).toBe(409);
+    expect(linedCancel.body.message).toMatch(/已有菜品|不可取消/);
+  });
 });

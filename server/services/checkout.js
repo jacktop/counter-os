@@ -165,6 +165,11 @@ async function settleOrder(orderId, actor, ip, pool, idempotencyKey) {
       throw appError('ORDER_NOT_OPEN', '订单已结账');
     }
 
+    const lines = await ordersRepo.listLines(orderId, client);
+    if (!lines.length) {
+      throw appError('ORDER_STATUS', '订单没有菜品，不可结账');
+    }
+
     if (Number(order.paid_fen) === 0) {
       order = await applyDiscountToOrder(order, client, { keepRounding: true });
     }
