@@ -745,4 +745,695 @@ describe('WP-08 结账与支付', () => {
     expect(checkout).toMatch(/:disabled="owed > 0 \|\| offline \|\| !hasLines"/);
     expect(pos).toMatch(/:disabled="offline \|\| !hasLines"/);
   });
+
+  describe('TC-F-028~F-037 P0 1:1 拆分', () => {
+    beforeEach(async () => {
+      const rules = await request(app).get('/api/v1/discount-rules?status=ACTIVE').set(auth(ownerToken));
+      for (const rule of rules.body.data.items || []) {
+        await request(app).post(`/api/v1/discount-rules/${rule.id}/archive`).set(auth(ownerToken)).send({});
+      }
+    });
+
+  it('TC-F-028-02 F-028 原价 200 元、会员 88 折、满 100 减 10 时：采纳会员折扣，discount_fen 为 2400', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    const c = chooseDiscount({ grossFen: 20000, member: { discount_rate_bp: 8800 }, rules });
+    expect(c).toMatchObject({ discount_type: 'MEMBER', discount_fen: 2400, candidate_a_fen: 2400, candidate_b_fen: 1000 });
+  });
+
+  it('TC-F-028-03 F-028 原价 100 元、会员 9 折、满 100 减 10 时：两者减免均为 10 元，采纳会员折扣', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    const c = chooseDiscount({ grossFen: 10000, member: { discount_rate_bp: 9000 }, rules });
+    expect(c).toMatchObject({ discount_type: 'MEMBER', discount_fen: 1000, candidate_a_fen: 1000, candidate_b_fen: 1000 });
+  });
+
+  it('TC-F-028-04 F-028 原价 80 元、会员 95 折、满 100 减 10 时：满减未达门槛，discount_fen 为 400', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    const c = chooseDiscount({ grossFen: 8000, member: { discount_rate_bp: 9500 }, rules });
+    expect(c).toMatchObject({ discount_type: 'MEMBER', discount_fen: 400, candidate_b_fen: null });
+  });
+
+  it('TC-F-028-05 F-028 未绑定会员且未达满减门槛时，discount_type 为 NONE 且 discount_fen 为 0', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    expect(chooseDiscount({ grossFen: 5000, member: null, rules })).toMatchObject({ discount_type: 'NONE', discount_fen: 0 });
+  });
+
+  it('TC-F-028-06 F-028 会员折扣与满减从不同时生效，discount_fen 恒等于被选中那一项的减免额', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    const c = chooseDiscount({ grossFen: 10000, member: { discount_rate_bp: 9500 }, rules });
+    expect(c.discount_fen).toBe(c.candidate_b_fen);
+    expect(c.discount_fen).not.toBe(c.candidate_a_fen + c.candidate_b_fen);
+  });
+
+  it('TC-F-028-07 F-028 订单上记录了 discount_type，事后可判读当时采纳了哪一项', async () => {
+    const o = await openReadyOrder(item200);
+    await bind(o.orderId, member88);
+    const res = await prepare(o.orderId);
+    expect(res.body.data.discount_type).toBe('MEMBER');
+    const row = await pool.query('SELECT discount_type FROM orders WHERE id = $1', [o.orderId]);
+    expect(row.rows[0].discount_type).toBe('MEMBER');
+  });
+
+  it('TC-F-028-08 F-028 全部计算使用整数分，任意输入下结果不出现小数', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    for (const gross of [15550, 8860, 3333, 9999, 12345]) {
+      const c = chooseDiscount({ grossFen: gross, member: { discount_rate_bp: 9500 }, rules });
+      expect(Number.isInteger(c.discount_fen)).toBe(true);
+      expect(Number.isInteger(c.candidate_a_fen)).toBe(true);
+      expect(String(c.discount_fen)).not.toMatch(/\./);
+    }
+  });
+
+  it('TC-F-028-09 F-028 抹零不参与本项择优，discount_fen 不含抹零金额', () => {
+    const rules = [{ id: 1, threshold_fen: 10000, reduce_fen: 1000, status: 'ACTIVE' }];
+    const c = chooseDiscount({ grossFen: 8860, member: { discount_rate_bp: 9500 }, rules });
+    const rounded = computeRounding(8860);
+    expect(rounded.rounding_fen).toBe(60);
+    expect(c.discount_fen).toBe(443);
+    expect(c.discount_fen).not.toBe(443 + 60);
+  });
+
+  it('TC-F-031-02 F-031 实收小于应收时支付被拒绝', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 1, tendered: 0.5 });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('实收金额不足');
+  });
+
+  it('TC-F-031-03 F-031 支付金额超过订单剩余应收时被拒绝', async () => {
+    const o = await openReadyOrder(item8800);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 88, tendered: 88 });
+    const over = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 1 });
+    expect(over.status).toBe(409);
+    expect(over.body.code).toBe(40923);
+  });
+
+  it('TC-F-031-04 F-031 两台收银机对同一订单同时收款，paid_fen 不会超过 receivable_fen', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    const [p1, p2] = await Promise.all([
+      request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+        .send({ method: 'WECHAT', amount: 80 }),
+      request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashier2Token))
+        .send({ method: 'ALIPAY', amount: 80 })
+    ]);
+    expect([p1.status, p2.status].sort()).toEqual([200, 409]);
+    const row = await pool.query('SELECT paid_fen, receivable_fen FROM orders WHERE id = $1', [o.orderId]);
+    expect(Number(row.rows[0].paid_fen)).toBeLessThanOrEqual(Number(row.rows[0].receivable_fen));
+    expect(Number(row.rows[0].paid_fen)).toBe(8000);
+  });
+
+  it('TC-F-031-05 F-031 重复 Idempotency-Key 返回首次支付结果，不重复累加已收金额', async () => {
+    const o = await openReadyOrder(item8800);
+    await prepare(o.orderId);
+    const key = idem('tc-cash-idem');
+    const first = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'CASH', amount: 88, tendered: 100 });
+    const again = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'CASH', amount: 88, tendered: 100 });
+    expect(first.status).toBe(200);
+    expect(again.status).toBe(200);
+    expect(again.body.data.id).toBe(first.body.data.id);
+    const count = await pool.query('SELECT COUNT(*)::int AS n FROM payments WHERE order_id = $1', [o.orderId]);
+    expect(count.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-031-06 F-031 找零金额不产生独立的支付记录', async () => {
+    const o = await openReadyOrder(item8800);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 88, tendered: 100 });
+    expect(res.body.data.change_fen).toBe(1200);
+    const pays = await pool.query('SELECT COUNT(*)::int AS n FROM payments WHERE order_id = $1', [o.orderId]);
+    expect(pays.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-032-01 F-032 登记后订单已收金额增加，支付方式记录为 WECHAT 或 ALIPAY', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const wx = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 20, channel_ref: 'WXT1' });
+    const ali = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'ALIPAY', amount: 30 });
+    expect(wx.status).toBe(200);
+    expect(ali.status).toBe(200);
+    expect(wx.body.data.method).toBe('WECHAT');
+    expect(ali.body.data.method).toBe('ALIPAY');
+    const row = await pool.query('SELECT paid_fen FROM orders WHERE id = $1', [o.orderId]);
+    expect(Number(row.rows[0].paid_fen)).toBe(5000);
+  });
+
+  it('TC-F-032-02 F-032 商户单号可登记也可留空', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const wx = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 20, channel_ref: 'WXTC' });
+    const ali = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'ALIPAY', amount: 30 });
+    expect(wx.body.data.channel_ref).toBe('WXTC');
+    expect(ali.body.data.channel_ref).toBeNull();
+  });
+
+  it('TC-F-032-03 F-032 支付金额超过剩余应收时被拒绝', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 40 });
+    const over = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'ALIPAY', amount: 20 });
+    expect(over.status).toBe(409);
+    expect(over.body.code).toBe(40923);
+  });
+
+  it('TC-F-032-04 F-032 重复 Idempotency-Key 返回首次支付结果', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const key = idem('tc-scan-idem');
+    const f = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 20 });
+    const s = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 20 });
+    expect(f.status).toBe(200);
+    expect(s.status).toBe(200);
+    expect(s.body.data.id).toBe(f.body.data.id);
+  });
+
+  it('TC-F-032-05 F-032 系统不发起任何对微信或支付宝的支付接口调用', () => {
+    const dir = path.join(ROOT, 'server/services/payment-channels');
+    for (const file of fs.readdirSync(dir)) {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      expect(text).not.toMatch(/https?:\/\/|api\.mch\.weixin|alipay\.com|axios|fetch\(/);
+    }
+  });
+
+  it('TC-F-032-06 F-032 二期接入官方接口时仅需替换支付渠道适配层实现，结账流程代码不变', () => {
+    const checkoutSrc = fs.readFileSync(path.join(ROOT, 'server/services/checkout.js'), 'utf8');
+    const paymentsSrc = fs.readFileSync(path.join(ROOT, 'server/services/payments.js'), 'utf8');
+    for (const src of [checkoutSrc, paymentsSrc]) {
+      expect(src).not.toMatch(/\bCASH\b|\bWECHAT\b|\bALIPAY\b|\bSTORED\b|\bDEBT\b/);
+    }
+    expect(channels.listRegistered().sort()).toEqual(['ALIPAY', 'CASH', 'DEBT', 'STORED', 'WECHAT']);
+  });
+
+  async function tcPayFull(orderId, method = 'CASH') {
+    await prepare(orderId);
+    const row = await pool.query('SELECT receivable_fen FROM orders WHERE id = $1', [orderId]);
+    const amount = Number(row.rows[0].receivable_fen) / 100;
+    const res = await request(app).post(`/api/v1/orders/${orderId}/payments`).set(auth(cashierToken))
+      .send({ method, amount, ...(method === 'CASH' ? { tendered: amount } : {}) });
+    expect(res.status).toBe(200);
+    return amount;
+  }
+
+  it('TC-F-035-02 F-035 金额未结平时结账被拒绝且返回尚欠金额', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40927);
+    expect(JSON.stringify(res.body)).toMatch(/50|5000/);
+  });
+
+  it('TC-F-035-03 F-035 两个收银员同时点结账，订单只被关闭一次，不产生两份小票', async () => {
+    const o = await openReadyOrder(item50);
+    await tcPayFull(o.orderId, 'WECHAT');
+    const [c1, c2] = await Promise.all([
+      request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({}),
+      request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashier2Token)).send({})
+    ]);
+    expect([c1.status, c2.status].filter((s) => s === 200).length).toBe(1);
+    const receipts = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM print_jobs WHERE order_id = $1 AND job_type = 'RECEIPT'`, [o.orderId]
+    );
+    expect(receipts.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-035-04 F-035 结账成功后订单不可再下单、加菜、退菜', async () => {
+    const o = await openReadyOrder(item100);
+    await tcPayFull(o.orderId);
+    const settled = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(settled.status).toBe(200);
+    const add = await request(app).post(`/api/v1/orders/${o.orderId}/lines`).set(auth(cashierToken))
+      .send({ item_id: item50, quantity: 1 });
+    expect(add.status).toBe(409);
+    expect(add.body.code).toBe(40919);
+    const detail = await request(app).get(`/api/v1/orders/${o.orderId}`).set(auth(cashierToken));
+    const lineId = detail.body.data.lines[0].id;
+    const ret = await request(app).post(`/api/v1/orders/${o.orderId}/lines/${lineId}/return`)
+      .set(auth(cashierToken)).send({ returned_quantity: 1, returned_reason: '结账后退' });
+    expect(ret.status).toBe(409);
+    expect(ret.body.code).toBe(40919);
+  });
+
+  it('TC-F-035-05 F-035 结账成功后会员积分按本单实收金额累计', async () => {
+    const o = await openReadyOrder(item100);
+    await bind(o.orderId, memberNone);
+    await tcPayFull(o.orderId);
+    const settled = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(settled.status).toBe(200);
+    const pts = await pool.query(
+      `SELECT points FROM point_ledger WHERE member_id = $1 AND ref_type = 'ORDER' AND ref_id = $2`,
+      [memberNone, o.orderId]
+    );
+    expect(Number(pts.rows[0].points)).toBe(100);
+  });
+
+  it('TC-F-035-06 F-035 结账成功后生成小票打印任务', async () => {
+    const o = await openReadyOrder(item50);
+    await tcPayFull(o.orderId);
+    const settled = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(settled.status).toBe(200);
+    const job = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM print_jobs WHERE order_id = $1 AND job_type = 'RECEIPT'`, [o.orderId]
+    );
+    expect(job.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-035-07 F-035 小票打印失败不影响结账事务，订单仍为 SETTLED', async () => {
+    const o = await openReadyOrder(item50);
+    await tcPayFull(o.orderId);
+    setPrintFailForTest(true);
+    const settled = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(settled.status).toBe(200);
+    const row = await pool.query('SELECT status FROM orders WHERE id = $1', [o.orderId]);
+    expect(row.rows[0].status).toBe('SETTLED');
+    const job = await pool.query(
+      `SELECT status FROM print_jobs WHERE order_id = $1 AND job_type = 'RECEIPT'`, [o.orderId]
+    );
+    expect(job.rows[0].status).toBe('FAILED');
+  });
+
+  it('TC-F-035-08 F-035 结账操作产生一条操作日志', async () => {
+    const o = await openReadyOrder(item50);
+    await tcPayFull(o.orderId);
+    const settled = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(settled.status).toBe(200);
+    const logs = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'ORDER_SETTLE' AND target_id = $1`,
+      [String(o.orderId)]
+    );
+    expect(logs.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-029-02 F-029 应收 88.00 元时触发抹零，rounding_fen 为 0，receivable_fen 保持 8800', async () => {
+    const o = await openReadyOrder(item8800);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/rounding`).set(auth(cashierToken)).send({});
+    expect(res.body.data.rounding_fen).toBe(0);
+    expect(res.body.data.receivable_fen).toBe(8800);
+  });
+
+  it('TC-F-029-03 F-029 抹零金额恒在 0 到 99 分之间，不会出现 100 分及以上', () => {
+    for (let fen = 0; fen <= 10000; fen += 37) {
+      const r = computeRounding(fen);
+      expect(r.rounding_fen).toBeGreaterThanOrEqual(0);
+      expect(r.rounding_fen).toBeLessThanOrEqual(99);
+    }
+  });
+
+  it('TC-F-029-04 F-029 不触发抹零时 rounding_fen 为 0，应收等于原价减折扣', async () => {
+    const o = await openReadyOrder(item8860);
+    const res = await prepare(o.orderId);
+    expect(res.body.data.rounding_fen).toBe(0);
+    expect(Number(res.body.data.receivable_fen)).toBe(8860 - Number(res.body.data.discount_fen));
+  });
+
+  it('TC-F-029-05 F-029 重复触发抹零不叠加，金额不会二次减少', async () => {
+    const o = await openReadyOrder(item8860);
+    await prepare(o.orderId);
+    const r1 = await request(app).post(`/api/v1/orders/${o.orderId}/rounding`).set(auth(cashierToken)).send({});
+    const r2 = await request(app).post(`/api/v1/orders/${o.orderId}/rounding`).set(auth(cashierToken)).send({});
+    expect(r1.body.data.rounding_fen).toBe(60);
+    expect(r2.body.data.rounding_fen).toBe(60);
+    expect(r2.body.data.receivable_fen).toBe(8800);
+  });
+
+  it('TC-F-029-06 F-029 抹零金额记录在订单上并可在订单详情与报表中查到', async () => {
+    const o = await openReadyOrder(item8860);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/rounding`).set(auth(cashierToken)).send({});
+    const detail = await request(app).get(`/api/v1/orders/${o.orderId}`).set(auth(cashierToken));
+    expect(detail.body.data.rounding_fen ?? detail.body.data.rounding).toBeTruthy();
+    const row = await pool.query('SELECT rounding_fen FROM orders WHERE id = $1', [o.orderId]);
+    expect(Number(row.rows[0].rounding_fen)).toBe(60);
+  });
+
+  it('TC-F-029-07 F-029 抹零不影响 discount_type 与 discount_fen', async () => {
+    const o = await openReadyOrder(item8860);
+    await prepare(o.orderId);
+    const before = await pool.query('SELECT discount_type, discount_fen FROM orders WHERE id = $1', [o.orderId]);
+    await request(app).post(`/api/v1/orders/${o.orderId}/rounding`).set(auth(cashierToken)).send({});
+    const after = await pool.query('SELECT discount_type, discount_fen FROM orders WHERE id = $1', [o.orderId]);
+    expect(after.rows[0]).toEqual(before.rows[0]);
+  });
+
+  it('TC-F-033-02 F-033 储值流水新增一条 OUT 记录，balance_after_fen 与实际余额一致', async () => {
+    const operatorId = (await pool.query(`SELECT id FROM users WHERE username = 'mo08'`)).rows[0].id;
+    await pool.query('UPDATE stored_balance SET balance_fen = 10000 WHERE member_id = $1', [memberStored]);
+    const o = await openReadyOrder(item50);
+    await bind(o.orderId, memberStored);
+    await prepare(o.orderId);
+    const paid = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'STORED', amount: 20 });
+    expect(paid.status).toBe(200);
+    const bal = await pool.query('SELECT balance_fen FROM stored_balance WHERE member_id = $1', [memberStored]);
+    const ledger = await pool.query(
+      `SELECT direction, balance_after_fen FROM stored_ledger WHERE member_id = $1 AND direction = 'OUT' ORDER BY id DESC LIMIT 1`,
+      [memberStored]
+    );
+    expect(ledger.rows[0].direction).toBe('OUT');
+    expect(Number(ledger.rows[0].balance_after_fen)).toBe(Number(bal.rows[0].balance_fen));
+    expect(operatorId).toBeTruthy();
+  });
+
+  it('TC-F-033-03 F-033 余额不足时支付被拒绝，且响应中不包含当前余额数值', async () => {
+    await pool.query('UPDATE stored_balance SET balance_fen = 1000 WHERE member_id = $1', [memberStored]);
+    const o = await openReadyOrder(item50);
+    await bind(o.orderId, memberStored);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'STORED', amount: 30 });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40925);
+    expect(res.body.message).toBe('储值余额不足');
+    expect(JSON.stringify(res.body)).not.toMatch(/8000|80\.00|balance/);
+  });
+
+  it('TC-F-033-04 F-033 余额 100 元时两台收银机同时各扣 80 元，只能成功一笔，余额不会变成负数', async () => {
+    await pool.query('UPDATE stored_balance SET balance_fen = 10000 WHERE member_id = $1', [memberStored]);
+    const a = await openReadyOrder(item80);
+    const b = await openReadyOrder(item80);
+    await bind(a.orderId, memberStored);
+    await bind(b.orderId, memberStored);
+    await prepare(a.orderId);
+    await prepare(b.orderId);
+    const [s1, s2] = await Promise.all([
+      request(app).post(`/api/v1/orders/${a.orderId}/payments`).set(auth(cashierToken))
+        .send({ method: 'STORED', amount: 80 }),
+      request(app).post(`/api/v1/orders/${b.orderId}/payments`).set(auth(cashier2Token))
+        .send({ method: 'STORED', amount: 80 })
+    ]);
+    expect([s1.status, s2.status].sort()).toEqual([200, 409]);
+    const bal = await pool.query('SELECT balance_fen FROM stored_balance WHERE member_id = $1', [memberStored]);
+    expect(Number(bal.rows[0].balance_fen)).toBe(2000);
+    expect(Number(bal.rows[0].balance_fen)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('TC-F-033-05 F-033 未绑定会员的订单使用储值支付被拒绝', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const res = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'STORED', amount: 10 });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40924);
+  });
+
+  it('TC-F-033-06 F-033 余额扣减使用条件更新，代码中不存在先查询后扣减的写法', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'server/services/payment-channels/stored.js'), 'utf8');
+    expect(src).toMatch(/UPDATE stored_balance[\s\S]*balance_fen = balance_fen -[\s\S]*balance_fen >=/);
+    expect(src).not.toMatch(/SELECT[\s\S]*balance_fen[\s\S]*FROM stored_balance/);
+  });
+
+  it('TC-F-033-07 F-033 重复 Idempotency-Key 返回首次支付结果，不重复扣减储值', async () => {
+    await pool.query('UPDATE stored_balance SET balance_fen = 10000 WHERE member_id = $1', [memberStored]);
+    const o = await openReadyOrder(item50);
+    await bind(o.orderId, memberStored);
+    await prepare(o.orderId);
+    const key = idem('tc-stored-idem');
+    const f = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'STORED', amount: 20 });
+    const s = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'STORED', amount: 20 });
+    expect(f.status).toBe(200);
+    expect(s.status).toBe(200);
+    expect(s.body.data.id).toBe(f.body.data.id);
+    const bal = await pool.query('SELECT balance_fen FROM stored_balance WHERE member_id = $1', [memberStored]);
+    expect(Number(bal.rows[0].balance_fen)).toBe(8000);
+  });
+
+  it('TC-F-030-02 F-030 同时存在满 100 减 10 与满 200 减 25 时，原价 250 元采用满 200 减 25', async () => {
+    const r = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+      .send({ name: 'TC满200减25', threshold: 200, reduce: 25 });
+    expect(r.status).toBe(200);
+    const o = await openReadyOrder(item250);
+    const applied = await prepare(o.orderId);
+    expect(applied.body.data.discount_type).toBe('FULL_REDUCTION');
+    expect(applied.body.data.discount_fen).toBe(2500);
+    await request(app).post(`/api/v1/discount-rules/${r.body.data.id}/archive`).set(auth(ownerToken)).send({});
+  });
+
+  it('TC-F-030-05 F-030 规则变更不影响已结账订单的 discount_fen', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    const due = await pool.query('SELECT receivable_fen FROM orders WHERE id = $1', [o.orderId]);
+    const amount = Number(due.rows[0].receivable_fen) / 100;
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount, tendered: amount });
+    expect((await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({})).status).toBe(200);
+    const before = await pool.query('SELECT discount_fen FROM orders WHERE id = $1', [o.orderId]);
+    const r = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+      .send({ name: 'TC满50减5', threshold: 50, reduce: 5 });
+    expect(r.status).toBe(200);
+    const after = await pool.query('SELECT discount_fen FROM orders WHERE id = $1', [o.orderId]);
+    expect(after.rows[0].discount_fen).toBe(before.rows[0].discount_fen);
+    await request(app).post(`/api/v1/discount-rules/${r.body.data.id}/archive`).set(auth(ownerToken)).send({});
+  });
+
+  it('TC-F-034-03 F-034 每笔支付金额不得超过订单剩余应收', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 40, tendered: 40 });
+    const over = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 70 });
+    expect(over.status).toBe(409);
+    expect(over.body.code).toBe(40923);
+  });
+
+  it('TC-F-034-04 F-034 累计支付金额等于应收时订单才允许关闭', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 40, tendered: 40 });
+    const early = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(early.status).toBe(409);
+    expect(early.body.code).toBe(40927);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 60 });
+    const ok = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken)).send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.status).toBe('SETTLED');
+  });
+
+  it('TC-F-034-05 F-034 订单详情列出全部支付记录及其方式与金额', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 40, tendered: 40 });
+    await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 60 });
+    const detail = await request(app).get(`/api/v1/orders/${o.orderId}`).set(auth(cashierToken));
+    expect(detail.body.data.payments.length).toBe(2);
+    expect(detail.body.data.payments.map((p) => p.method).sort()).toEqual(['CASH', 'WECHAT']);
+    expect(detail.body.data.payments.reduce((s, p) => s + Number(p.amount_fen), 0)).toBe(10000);
+  });
+
+  it('TC-F-034-06 F-034 orders.paid_fen 恒等于该订单全部 SUCCESS 支付记录的 amount_fen 之和', async () => {
+    const o = await openReadyOrder(item100);
+    await tcPayFull(o.orderId);
+    const row = await pool.query(
+      `SELECT o.paid_fen, COALESCE(SUM(p.amount_fen),0)::bigint AS sum
+         FROM orders o LEFT JOIN payments p ON p.order_id = o.id AND p.status = 'SUCCESS'
+        WHERE o.id = $1 GROUP BY o.paid_fen`, [o.orderId]
+    );
+    expect(Number(row.rows[0].paid_fen)).toBe(Number(row.rows[0].sum));
+  });
+
+  it('TC-F-037-02 F-037 同一 Idempotency-Key 重复提交储值支付，只扣减一次余额', async () => {
+    await pool.query('UPDATE stored_balance SET balance_fen = 10000 WHERE member_id = $1', [memberStored]);
+    const o = await openReadyOrder(item50);
+    await bind(o.orderId, memberStored);
+    await prepare(o.orderId);
+    const key = idem('tc-stored-pay-idem');
+    const f = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'STORED', amount: 20 });
+    const s = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'STORED', amount: 20 });
+    expect(f.status).toBe(200);
+    expect(s.status).toBe(200);
+    expect(s.body.data.id).toBe(f.body.data.id);
+    const bal = await pool.query('SELECT balance_fen FROM stored_balance WHERE member_id = $1', [memberStored]);
+    expect(Number(bal.rows[0].balance_fen)).toBe(8000);
+  });
+
+  it('TC-F-037-03 F-037 同一 Idempotency-Key 重复提交结账，订单只关闭一次', async () => {
+    const o = await openReadyOrder(item50);
+    await tcPayFull(o.orderId);
+    const key = idem('tc-settle-idem');
+    const f = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({});
+    const s = await request(app).post(`/api/v1/orders/${o.orderId}/settle`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({});
+    expect(f.status).toBe(200);
+    expect(s.status).toBe(200);
+    expect(s.body.data.status).toBe('SETTLED');
+    const receipts = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM print_jobs WHERE order_id = $1 AND job_type = 'RECEIPT'`, [o.orderId]
+    );
+    expect(receipts.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-037-04 F-037 同一 key 携带不同请求体时被拒绝', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    const key = idem('tc-body-conflict');
+    const f = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 40 });
+    expect(f.status).toBe(200);
+    const s = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 41 });
+    expect(s.status).toBe(400);
+    expect(s.body.code).toBe(40006);
+  });
+
+  it('TC-F-037-05 F-037 未传幂等键时接口照常执行且不做去重', async () => {
+    const o = await openReadyOrder(item100);
+    await prepare(o.orderId);
+    const a = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 10 });
+    const b = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 10 });
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    const count = await pool.query('SELECT COUNT(*)::int AS n FROM payments WHERE order_id = $1', [o.orderId]);
+    expect(count.rows[0].n).toBe(2);
+  });
+
+  it('TC-F-037-06 F-037 业务事务回滚后同一 key 可重新提交', async () => {
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const key = idem('tc-retry-rollback');
+    const fail = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 80 });
+    expect(fail.status).toBe(409);
+    const ok = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .set('Idempotency-Key', key).send({ method: 'WECHAT', amount: 50 });
+    expect(ok.status).toBe(200);
+  });
+
+  it('TC-F-036-02 F-036 结账流程代码中不出现任何具体渠道的判断分支', () => {
+    for (const f of ['server/services/checkout.js', 'server/services/payments.js']) {
+      const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      expect(src).not.toMatch(/\bCASH\b|\bWECHAT\b|\bALIPAY\b|\bSTORED\b|\bDEBT\b/);
+    }
+  });
+
+  it('TC-F-036-03 F-036 一期全部实现为记账模式，不发起任何外部支付接口调用', () => {
+    const dir = path.join(ROOT, 'server/services/payment-channels');
+    for (const file of fs.readdirSync(dir)) {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      expect(text).not.toMatch(/https?:\/\/|api\.mch\.weixin|alipay\.com|axios|fetch\(/);
+    }
+  });
+
+  it('TC-F-036-04 F-036 新增一个模拟渠道实现时，结账流程代码无需修改即可跑通', async () => {
+    expect(channels.listRegistered().sort()).toEqual(['ALIPAY', 'CASH', 'DEBT', 'STORED', 'WECHAT']);
+    const original = channels.getChannel('WECHAT');
+    channels.registerChannel('WECHAT', {
+      method: 'WECHAT',
+      async charge(ctx) { return original.charge(ctx); }
+    });
+    const o = await openReadyOrder(item50);
+    await prepare(o.orderId);
+    const paid = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'WECHAT', amount: 50 });
+    expect(paid.status).toBe(200);
+    channels.registerChannel('WECHAT', original);
+  });
+  });
+
+  describe('TC-F-030/F-034/F-036 P1/P2 1:1 拆分', () => {
+    beforeEach(async () => {
+      const rules = await request(app).get('/api/v1/discount-rules?status=ACTIVE').set(auth(ownerToken));
+      for (const rule of rules.body.data.items || []) {
+        await request(app).post(`/api/v1/discount-rules/${rule.id}/archive`).set(auth(ownerToken)).send({});
+      }
+    });
+
+    it('TC-F-030-03 F-030 reduce_fen 大于等于 threshold_fen 的规则创建被拒绝', async () => {
+      const equal = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+        .send({ name: '非法等额', threshold: 50, reduce: 50 });
+      expect(equal.status).toBe(400);
+      expect(equal.body.code).toBe(40001);
+      const greater = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+        .send({ name: '非法超额', threshold: 50, reduce: 60 });
+      expect(greater.status).toBe(400);
+      expect(greater.body.code).toBe(40001);
+      const zero = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+        .send({ name: '非法零门槛', threshold: 0, reduce: 0 });
+      expect(zero.status).toBe(400);
+    });
+
+    it('TC-F-030-04 F-030 归档规则不参与新订单折扣计算', async () => {
+      const r = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+        .send({ name: 'TC归档满100减10', threshold: 100, reduce: 10 });
+      expect(r.status).toBe(200);
+      const before = await openReadyOrder(item100);
+      expect((await prepare(before.orderId)).body.data.discount_fen).toBe(1000);
+      const archived = await request(app).post(`/api/v1/discount-rules/${r.body.data.id}/archive`)
+        .set(auth(ownerToken)).send({});
+      expect(archived.status).toBe(200);
+      const after = await openReadyOrder(item100);
+      expect((await prepare(after.orderId)).body.data.discount_fen).toBe(0);
+      expect((await prepare(after.orderId)).body.data.discount_type).toBe('NONE');
+    });
+
+    it('TC-F-030-06 F-030 规则维护操作产生操作日志', async () => {
+      const r = await request(app).post('/api/v1/discount-rules').set(auth(ownerToken))
+        .set('Idempotency-Key', idem('tc2-rule'))
+        .send({ name: 'TC日志满100减10', threshold: 100, reduce: 10 });
+      expect(r.status).toBe(200);
+      await request(app).post(`/api/v1/discount-rules/${r.body.data.id}/archive`)
+        .set(auth(ownerToken)).send({});
+      const logs = await pool.query(
+        `SELECT action FROM operation_log WHERE target_id = $1 AND action IN ('DISCOUNT_RULE_CREATE','DISCOUNT_RULE_ARCHIVE')`,
+        [String(r.body.data.id)]
+      );
+      expect(logs.rows.map((x) => x.action).sort()).toEqual(['DISCOUNT_RULE_ARCHIVE', 'DISCOUNT_RULE_CREATE']);
+    });
+
+    it('TC-F-034-01 F-034 应收 100 元可由现金 40 元加微信 60 元两笔完成', async () => {
+      const o = await openReadyOrder(item100);
+      await prepare(o.orderId);
+      const p1 = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+        .send({ method: 'CASH', amount: 40, tendered: 40 });
+      const p2 = await request(app).post(`/api/v1/orders/${o.orderId}/payments`).set(auth(cashierToken))
+        .send({ method: 'WECHAT', amount: 60 });
+      expect(p1.status).toBe(200);
+      expect(p2.status).toBe(200);
+      const detail = await request(app).get(`/api/v1/orders/${o.orderId}`).set(auth(cashierToken));
+      expect(detail.body.data.payments.length).toBe(2);
+      expect(detail.body.data.payments.map((p) => p.method).sort()).toEqual(['CASH', 'WECHAT']);
+      const row = await pool.query('SELECT paid_fen, receivable_fen FROM orders WHERE id = $1', [o.orderId]);
+      expect(Number(row.rows[0].paid_fen)).toBe(10000);
+      expect(Number(row.rows[0].paid_fen)).toBe(Number(row.rows[0].receivable_fen));
+    });
+
+    it('TC-F-036-05 F-036 进程启动时校验渠道注册表完整性，缺实现即启动失败', () => {
+      expect(channels.listRegistered().sort()).toEqual(['ALIPAY', 'CASH', 'DEBT', 'STORED', 'WECHAT']);
+      expect(() => channels.assertRegistryComplete()).not.toThrow();
+      const original = channels.getChannel('DEBT');
+      try {
+        channels.unregisterChannel('DEBT');
+        expect(() => channels.assertRegistryComplete()).toThrow(/支付渠道未就绪/);
+      } finally {
+        channels.registerChannel('DEBT', original);
+      }
+      expect(() => channels.assertRegistryComplete()).not.toThrow();
+    });
+  });
 });

@@ -398,4 +398,160 @@ describe('WP-10 打印与外设', () => {
     expect(css).toMatch(/@media print/);
     expect(css).toMatch(/receipt|小票/);
   });
+
+
+  it('TC-F-060-04 F-060 小票不含会员储值余额', async () => {
+    const order = await openReadyOrder(item50);
+    await bind(order.orderId, memberA);
+    await settleCash(order.orderId, 50);
+    const job = await receiptJob(order.orderId);
+    expect(job).toBeTruthy();
+    expect(JSON.stringify(parsePayload(job))).not.toMatch(/balance_fen|stored_balance|debt_balance/);
+  });
+
+  it('TC-F-060-07 F-060 未结账订单不可打印小票', async () => {
+    const order = await openReadyOrder(item50);
+    const res = await request(app).post(`/api/v1/orders/${order.orderId}/print-receipt`)
+      .set(auth(cashierToken)).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40919);
+    expect(res.body.message).toBe('订单未结账，不可打印小票');
+  });
+
+
+  it('TC-F-061-03 F-061 现金支付成功后钱箱弹开', async () => {
+    const order = await openReadyOrder(item50);
+    const ok = await request(app).post(`/api/v1/orders/${order.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 20, tendered: 20 });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.drawer_opened).toBe(true);
+  });
+
+  it('TC-F-061-04 F-061 钱箱弹开失败时支付仍然成功，并提示手动开启', async () => {
+    const order = await openReadyOrder(item50);
+    setDrawerFailForTest(true);
+    const failed = await request(app).post(`/api/v1/orders/${order.orderId}/payments`).set(auth(cashierToken))
+      .send({ method: 'CASH', amount: 30, tendered: 30 });
+    expect(failed.status).toBe(200);
+    expect(failed.body.data.status).toBe('SUCCESS');
+    expect(failed.body.data.drawer_opened).toBe(false);
+    expect(failed.body.data.warning_code).toBe(50006);
+    expect(failed.body.data.warning).toBe('钱箱未能弹开，请手动开启');
+    const paid = await pool.query('SELECT paid_fen FROM orders WHERE id = $1', [order.orderId]);
+    expect(Number(paid.rows[0].paid_fen)).toBe(3000);
+  });
+
+  describe('TC-F-060/F-061 P1 1:1 拆分', () => {
+    it('TC-F-060-01 F-060 小票包含门店名、桌号、订单号、菜品明细与数量、做法忌口备注', async () => {
+      const order = await openReadyOrder(item50, cashierToken, storeA, {
+        cooking_note: '微辣', avoid_note: '不放葱'
+      });
+      await settleCash(order.orderId, 50);
+      const snap = parsePayload(await receiptJob(order.orderId));
+      expect(snap.store_name).toBe('打印店');
+      expect(snap.table_no).toBe(order.tableNo);
+      expect(snap.order_no).toMatch(/^ORD-/);
+      expect(snap.lines[0].item_name).toBe('五十菜');
+      expect(snap.lines[0].quantity).toBe(1);
+      expect(snap.lines[0].cooking_note).toBe('微辣');
+      expect(snap.lines[0].avoid_note).toBe('不放葱');
+    });
+
+    it('TC-F-060-03 F-060 小票包含挂账金额（若有）与会员标识（若有）', async () => {
+      const order = await openReadyOrder(item50);
+      await bind(order.orderId, memberA);
+      const apply = await request(app).post('/api/v1/approvals/debt').set(auth(cashierToken))
+        .send({ order_id: order.orderId, amount: 50, reason: 'P1小票挂账' });
+      expect(apply.status).toBe(200);
+      const approved = await request(app).post(`/api/v1/approvals/${apply.body.data.id}/approve`)
+        .set(auth(managerToken)).send({ comment: '同意' });
+      expect(approved.status).toBe(200);
+      const settled = await request(app).post(`/api/v1/orders/${order.orderId}/settle`)
+        .set(auth(cashierToken)).send({});
+      expect(settled.status).toBe(200);
+      const snap = parsePayload(await receiptJob(order.orderId));
+      expect(snap.debt).toBe(50);
+      expect(snap.member_code).toBe(memberCode);
+      expect(snap.payments.some((row) => row.method === 'DEBT' && row.amount === 50)).toBe(true);
+    });
+
+    it('TC-F-060-05 F-060 打印失败时订单仍为 SETTLED，可稍后重打', async () => {
+      const order = await openReadyOrder(item50);
+      const pay = await request(app).post(`/api/v1/orders/${order.orderId}/payments`)
+        .set(auth(cashierToken)).send({ method: 'CASH', amount: 50, tendered: 50 });
+      expect(pay.status).toBe(200);
+      setPrintFailForTest(true);
+      const settled = await request(app).post(`/api/v1/orders/${order.orderId}/settle`)
+        .set(auth(cashierToken)).send({});
+      expect(settled.status).toBe(200);
+      let row = await pool.query('SELECT status FROM orders WHERE id = $1', [order.orderId]);
+      expect(row.rows[0].status).toBe('SETTLED');
+      const failPrint = await request(app).post(`/api/v1/orders/${order.orderId}/print-receipt`)
+        .set(auth(cashierToken)).send({});
+      expect(failPrint.status).toBe(500);
+      expect(failPrint.body.code).toBe(50006);
+      row = await pool.query('SELECT status FROM orders WHERE id = $1', [order.orderId]);
+      expect(row.rows[0].status).toBe('SETTLED');
+      setPrintFailForTest(false);
+      const retry = await request(app).post(`/api/v1/orders/${order.orderId}/print-receipt`)
+        .set(auth(cashierToken)).send({});
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.status).toBe('DONE');
+    });
+
+    it('TC-F-060-06 F-060 重打会递增 print_count 并在任务上留痕', async () => {
+      const order = await openReadyOrder(item50);
+      await settleCash(order.orderId, 50);
+      const before = await receiptJob(order.orderId);
+      const reprint = await request(app).post(`/api/v1/orders/${order.orderId}/print-receipt`)
+        .set(auth(cashierToken)).send({});
+      expect(reprint.status).toBe(200);
+      expect(reprint.body.data.print_count).toBe(Number(before.print_count) + 1);
+      const after = await receiptJob(order.orderId);
+      expect(Number(after.print_count)).toBe(Number(before.print_count) + 1);
+      const logs = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'ORDER_PRINT_RECEIPT' AND target_id = $1`,
+        [String(after.id)]
+      );
+      expect(logs.rows[0].n).toBeGreaterThanOrEqual(1);
+    });
+
+    it('TC-F-061-01 F-061 扫码枪扫会员码可直接完成会员识别', async () => {
+      const scan = classifyScan({
+        chars: memberCode.split(''),
+        intervalsMs: memberCode.split('').slice(1).map(() => 12),
+        endedWithEnter: true
+      });
+      expect(scan.kind).toBe('scan');
+      expect(scan.value).toBe(memberCode);
+      expect(isMemberBarcode(memberCode)).toBe(true);
+      const lookup = await request(app).get(`/api/v1/members/lookup?member_code=${memberCode}`)
+        .set(auth(cashierToken));
+      expect(lookup.status).toBe(200);
+      expect(lookup.body.data.member.id).toBe(memberA);
+      const order = await openReadyOrder(item50);
+      const identified = await request(app).post(`/api/v1/orders/${order.orderId}/bind-member`)
+        .set(auth(cashierToken)).send({ member_id: lookup.body.data.member.id });
+      expect(identified.status).toBe(200);
+    });
+
+    it('TC-F-061-05 F-061 外设不可用时不阻塞收银主流程', async () => {
+      const bad = await request(app).get('/api/v1/members/lookup?member_code=NOT-A-CODE!!')
+        .set(auth(cashierToken));
+      expect(bad.status).toBe(400);
+      expect(bad.body.code).toBe(40001);
+      const order = await openReadyOrder(item50);
+      setDrawerFailForTest(true);
+      const pay = await request(app).post(`/api/v1/orders/${order.orderId}/payments`)
+        .set(auth(cashierToken)).send({ method: 'CASH', amount: 50, tendered: 50 });
+      expect(pay.status).toBe(200);
+      expect(pay.body.data.status).toBe('SUCCESS');
+      expect(pay.body.data.drawer_opened).toBe(false);
+      expect(pay.body.data.warning_code).toBe(50006);
+      const settled = await request(app).post(`/api/v1/orders/${order.orderId}/settle`)
+        .set(auth(cashierToken)).send({});
+      expect(settled.status).toBe(200);
+      expect(settled.body.data.status).toBe('SETTLED');
+    });
+  });
 });

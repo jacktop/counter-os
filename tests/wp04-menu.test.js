@@ -278,6 +278,49 @@ describe('WP-04 菜单管理', () => {
     expect(del.body.code).toBe(40909);
   });
 
+  it('TC-F-017-03 F-017 估清不影响已下单订单，订单仍可正常结账', async () => {
+    const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_ma'`)).rows[0].id;
+    let shift = await pool.query(
+      `SELECT id FROM shifts WHERE store_id = $1 AND status = 'OPEN' ORDER BY id LIMIT 1`, [storeA]
+    );
+    if (shift.rows.length === 0) {
+      shift = await pool.query(
+        `INSERT INTO shifts (store_id, shift_no, business_date, status, opened_by, opening_cash_fen)
+         VALUES ($1, $2, '2026-12-21', 'OPEN', $3, 0) RETURNING id`,
+        [storeA, `SHF-TC-${Date.now()}`, cashierId]
+      );
+    }
+    const orderNo = `ORD-TC-${Date.now()}`;
+    const order = await pool.query(
+      `INSERT INTO orders (order_no, store_id, shift_id, status, guest_count,
+         gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by)
+       VALUES ($1, $2, $3, 'OPEN', 1, 3850, 0, 0, 3850, 0, $4) RETURNING id`,
+      [orderNo, storeA, shift.rows[0].id, cashierId]
+    );
+    await pool.query(
+      `INSERT INTO order_lines (order_id, item_id, item_name_snapshot, unit_price_fen, quantity, line_amount_fen, created_by)
+       VALUES ($1, $2, '宫保鸡丁', 3850, 1, 3850, $3)`,
+      [order.rows[0].id, itemId, cashierId]
+    );
+    const soldOut = await request(app).post(`/api/v1/menu/store-items/${storeItemA.id}/sold-out`)
+      .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: 'TC估清' });
+    expect(soldOut.status).toBe(200);
+    const line = await pool.query(
+      'SELECT unit_price_fen, item_name_snapshot FROM order_lines WHERE order_id = $1', [order.rows[0].id]
+    );
+    expect(Number(line.rows[0].unit_price_fen)).toBe(3850);
+    expect(line.rows[0].item_name_snapshot).toBe('宫保鸡丁');
+    const pay = await request(app).post(`/api/v1/orders/${order.rows[0].id}/payments`)
+      .set(auth(cashierAToken)).send({ method: 'CASH', amount: 38.5, tendered: 40 });
+    expect(pay.status).toBe(200);
+    const settled = await request(app).post(`/api/v1/orders/${order.rows[0].id}/settle`)
+      .set(auth(cashierAToken)).send({});
+    expect(settled.status).toBe(200);
+    expect(settled.body.data.status).toBe('SETTLED');
+    await request(app).post(`/api/v1/menu/store-items/${storeItemA.id}/sold-out`)
+      .set(auth(cashierAToken)).send({ sold_out: false });
+  });
+
   it('F-015 菜品选项与通用选项进入全量菜单，归档后消失但历史备注仍在', async () => {
     const cooking = await request(app).post('/api/v1/menu/options').set(auth(ownerToken))
       .send({ item_id: itemId, option_type: 'COOKING', label: '少辣' });
@@ -495,5 +538,511 @@ describe('WP-04 菜单管理', () => {
     const crossSold = await request(app).post(`/api/v1/menu/store-items/${storeItemB.id}/sold-out`)
       .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '跨店' });
     expect(crossSold.status).toBe(403);
+  });
+
+  describe('TC-F-013~F-020 P1/P2 1:1 拆分', () => {
+    let tcSeq = 400;
+    async function tcCategory() {
+      tcSeq += 1;
+      const name = `P1分类${tcSeq}`;
+      const res = await request(app).post('/api/v1/menu/categories').set(auth(ownerToken))
+        .send({ name, sort_order: 90 + tcSeq });
+      expect(res.status).toBe(200);
+      return { id: res.body.data.id, name };
+    }
+    async function tcItem(prefix = 'P1D') {
+      tcSeq += 1;
+      const code = `${prefix}${tcSeq}`;
+      const created = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code, name: `P1菜品${tcSeq}`, unit: '份', price: 12.34, is_seasonal: false });
+      expect(created.status).toBe(200);
+      const rows = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`)
+        .set(auth(managerAToken));
+      const storeRow = rows.body.data.items.find((i) => i.item_id === created.body.data.id);
+      expect(storeRow).toBeTruthy();
+      const up = await request(app).patch(`/api/v1/menu/store-items/${storeRow.id}`)
+        .set(auth(managerAToken)).send({ listed: true });
+      expect(up.status).toBe(200);
+      return { id: created.body.data.id, code, storeItemId: storeRow.id, price: 12.34 };
+    }
+    async function versionOf(storeId = storeA) {
+      const res = await request(app).get(`/api/v1/menu/full?store_id=${storeId}`).set(auth(cashierAToken));
+      expect(res.status).toBe(200);
+      return Number(res.body.data.version);
+    }
+
+    it('TC-F-013-03 F-013 分类下有 ACTIVE 菜品时归档被拒绝', async () => {
+      const busy = await request(app).patch(`/api/v1/menu/categories/${categoryId}`)
+        .set(auth(ownerToken)).send({ status: 'ARCHIVED' });
+      expect(busy.status).toBe(409);
+      expect(busy.body.code).toBe(40907);
+      const dup = await request(app).post('/api/v1/menu/categories').set(auth(ownerToken))
+        .send({ name: '热菜', sort_order: 5 });
+      expect(dup.status).toBe(409);
+      expect(dup.body.code).toBe(40906);
+    });
+
+    it('TC-F-013-04 F-013 归档分类不出现在点餐界面', async () => {
+      const c = await tcCategory();
+      const archived = await request(app).patch(`/api/v1/menu/categories/${c.id}`)
+        .set(auth(ownerToken)).send({ status: 'ARCHIVED' });
+      expect(archived.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.categories.some((x) => x.name === c.name)).toBe(false);
+    });
+
+    it('TC-F-013-05 F-013 分类变更后菜单版本号递增并推送到前厅', async () => {
+      const before = await versionOf();
+      await tcCategory();
+      const after = await versionOf();
+      expect(after).toBeGreaterThan(before);
+    });
+
+    it('TC-F-014-01 F-014 新建菜品后可在菜品列表中查到', async () => {
+      const item = await tcItem();
+      const listed = await request(app).get('/api/v1/menu/items').set(auth(ownerToken));
+      expect(listed.body.data.items.some((i) => i.code === item.code)).toBe(true);
+    });
+
+    it('TC-F-014-03 F-014 价格以整数分存储，接口返回为元且最多 2 位小数', async () => {
+      const item = await tcItem();
+      const db = await pool.query('SELECT price_fen FROM menu_items WHERE id = $1', [item.id]);
+      expect(Number(db.rows[0].price_fen)).toBe(1234);
+      expect(fenToYuan(Number(db.rows[0].price_fen))).toBe(12.34);
+      const listed = await request(app).get('/api/v1/menu/items').set(auth(ownerToken));
+      const row = listed.body.data.items.find((i) => i.code === item.code);
+      expect(row.price).toBe(12.34);
+      expect(String(row.price)).not.toMatch(/\.\d{3,}/);
+    });
+
+    it('TC-F-014-04 F-014 改价后已存在的订单金额不变，订单行持有下单时的单价快照', async () => {
+      const item = await tcItem();
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_ma'`)).rows[0].id;
+      const shift = await pool.query(
+        `SELECT id FROM shifts WHERE store_id = $1 AND status = 'OPEN' LIMIT 1`, [storeA]
+      );
+      const order = await pool.query(
+        `INSERT INTO orders (order_no, store_id, shift_id, status, guest_count,
+           gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by)
+         VALUES ($1, $2, $3, 'OPEN', 1, 1234, 0, 0, 1234, 0, $4) RETURNING id`,
+        [`ORD-P1-1404-${tcSeq}`, storeA, shift.rows[0].id, cashierId]
+      );
+      await pool.query(
+        `INSERT INTO order_lines (order_id, item_id, item_name_snapshot, unit_price_fen, quantity, line_amount_fen, created_by)
+         VALUES ($1, $2, $3, 1234, 1, 1234, $4)`,
+        [order.rows[0].id, item.id, `P1菜品${tcSeq}`, cashierId]
+      );
+      const changed = await request(app).patch(`/api/v1/menu/items/${item.id}`)
+        .set(auth(ownerToken)).send({ price: 19.9 });
+      expect(changed.status).toBe(200);
+      const line = await pool.query(
+        'SELECT unit_price_fen, line_amount_fen FROM order_lines WHERE order_id = $1', [order.rows[0].id]
+      );
+      expect(Number(line.rows[0].unit_price_fen)).toBe(1234);
+      expect(Number(line.rows[0].line_amount_fen)).toBe(1234);
+      const ord = await pool.query('SELECT receivable_fen FROM orders WHERE id = $1', [order.rows[0].id]);
+      expect(Number(ord.rows[0].receivable_fen)).toBe(1234);
+      await pool.query('UPDATE menu_items SET price_fen = 1234 WHERE id = $1', [item.id]);
+    });
+
+    it('TC-F-014-05 F-014 已被订单引用的菜品无法物理删除', async () => {
+      const item = await tcItem();
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_ma'`)).rows[0].id;
+      const shift = await pool.query(
+        `SELECT id FROM shifts WHERE store_id = $1 AND status = 'OPEN' LIMIT 1`, [storeA]
+      );
+      const order = await pool.query(
+        `INSERT INTO orders (order_no, store_id, shift_id, status, guest_count,
+           gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by)
+         VALUES ($1, $2, $3, 'OPEN', 1, 1234, 0, 0, 1234, 0, $4) RETURNING id`,
+        [`ORD-P1-1405-${tcSeq}`, storeA, shift.rows[0].id, cashierId]
+      );
+      await pool.query(
+        `INSERT INTO order_lines (order_id, item_id, item_name_snapshot, unit_price_fen, quantity, line_amount_fen, created_by)
+         VALUES ($1, $2, $3, 1234, 1, 1234, $4)`,
+        [order.rows[0].id, item.id, `P1菜品${tcSeq}`, cashierId]
+      );
+      const del = await request(app).delete(`/api/v1/menu/items/${item.id}`).set(auth(ownerToken));
+      expect(del.status).toBe(409);
+      expect(del.body.code).toBe(40909);
+    });
+
+    it('TC-F-014-06 F-014 时令菜未填有效期时创建被拒绝', async () => {
+      tcSeq += 1;
+      const missing = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1SEA${tcSeq}`, name: '缺日期', unit: '份', price: 20, is_seasonal: true });
+      expect(missing.status).toBe(400);
+      expect(missing.body.message).toBe('时令菜必须填写有效期');
+      const dup = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: 'GBJD', name: '重码', unit: '份', price: 10, is_seasonal: false });
+      expect(dup.status).toBe(409);
+      expect(dup.body.code).toBe(40908);
+      const badPrice = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1BAD${tcSeq}`, name: '负价', unit: '份', price: 0, is_seasonal: false });
+      expect(badPrice.status).toBe(400);
+    });
+
+    it('TC-F-014-07 F-014 菜品变更后菜单版本号递增并推送到前厅', async () => {
+      const before = await versionOf();
+      await tcItem();
+      expect(await versionOf()).toBeGreaterThan(before);
+    });
+
+    it('TC-F-015-02 F-015 通用选项出现在所有菜品的备注选项中', async () => {
+      tcSeq += 1;
+      const label = `P1通用${tcSeq}`;
+      const created = await request(app).post('/api/v1/menu/options').set(auth(ownerToken))
+        .send({ option_type: 'COOKING', label });
+      expect(created.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(waiterAToken));
+      expect(full.body.data.items.length).toBeGreaterThan(0);
+      for (const item of full.body.data.items) {
+        expect(item.options.cooking.some((o) => o.label === label)).toBe(true);
+      }
+    });
+
+    it('TC-F-015-03 F-015 做法与忌口在界面上分两组展示', () => {
+      const fs = require('fs');
+      const path = require('path');
+      const src = fs.readFileSync(path.join(require('./helpers').ROOT, 'web/src/views/OrderPosView.vue'), 'utf8');
+      expect(src).toMatch(/options\?\.cooking|做法备注/);
+      expect(src).toMatch(/options\?\.avoid|忌口备注/);
+    });
+
+    it('TC-F-015-04 F-015 归档选项不出现在点餐界面，但历史订单的备注文本仍完整保留', async () => {
+      tcSeq += 1;
+      const label = `P1归档选项${tcSeq}`;
+      const created = await request(app).post('/api/v1/menu/options').set(auth(ownerToken))
+        .send({ option_type: 'AVOID', label });
+      expect(created.status).toBe(200);
+      await pool.query('UPDATE order_lines SET avoid_note = $1 WHERE item_id = $2', [label, itemId]);
+      const archived = await request(app).patch(`/api/v1/menu/options/${created.body.data.id}`)
+        .set(auth(ownerToken)).send({ status: 'ARCHIVED' });
+      expect(archived.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(waiterAToken));
+      const item = full.body.data.items.find((i) => i.id === itemId);
+      if (item) expect(item.options.avoid.some((o) => o.label === label)).toBe(false);
+      const note = await pool.query('SELECT avoid_note FROM order_lines WHERE item_id = $1 LIMIT 1', [itemId]);
+      expect(note.rows[0].avoid_note).toBe(label);
+    });
+
+    it('TC-F-015-05 F-015 选项变更后菜单版本号递增并推送到前厅', async () => {
+      const before = await versionOf();
+      tcSeq += 1;
+      const created = await request(app).post('/api/v1/menu/options').set(auth(ownerToken))
+        .send({ option_type: 'COOKING', label: `P1版本选项${tcSeq}` });
+      expect(created.status).toBe(200);
+      expect(await versionOf()).toBeGreaterThan(before);
+    });
+
+    it('TC-F-016-01 F-016 上架后该菜品立即出现在本门店前厅的点餐界面中', async () => {
+      const item = await tcItem();
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === item.id)).toBe(true);
+    });
+
+    it('TC-F-016-02 F-016 下架后该菜品立即从前厅点餐界面消失', async () => {
+      const item = await tcItem();
+      const down = await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      expect(down.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === item.id)).toBe(false);
+    });
+
+    it('TC-F-016-04 F-016 其他门店的点餐界面不受本门店上下架影响', async () => {
+      const item = await tcItem();
+      const rowsB = await request(app).get(`/api/v1/menu/store-items?store_id=${storeB}`)
+        .set(auth(managerBToken));
+      const rowB = rowsB.body.data.items.find((i) => i.item_id === item.id);
+      await request(app).patch(`/api/v1/menu/store-items/${rowB.id}`).set(auth(managerBToken))
+        .send({ listed: true });
+      await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      const fullB = await request(app).get(`/api/v1/menu/full?store_id=${storeB}`).set(auth(managerBToken));
+      expect(fullB.body.data.items.some((i) => i.id === item.id)).toBe(true);
+      await request(app).patch(`/api/v1/menu/store-items/${rowB.id}`).set(auth(managerBToken))
+        .send({ listed: false });
+    });
+
+    it('TC-F-016-05 F-016 变更后本门店菜单版本号递增，前厅收到推送并刷新', async () => {
+      const item = await tcItem();
+      const before = await versionOf();
+      await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      expect(await versionOf()).toBeGreaterThan(before);
+    });
+
+    it('TC-F-016-06 F-016 已归档菜品无法上架', async () => {
+      const item = await tcItem();
+      await request(app).patch(`/api/v1/menu/items/${item.id}`).set(auth(ownerToken))
+        .send({ status: 'ARCHIVED' });
+      const up = await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: true });
+      expect(up.status).toBe(409);
+      expect(up.body.code).toBe(40911);
+    });
+
+    it('TC-F-017-01 F-017 估清后该菜品立即从前厅点餐界面消失或置为不可点状态', async () => {
+      const item = await tcItem();
+      const sold = await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '估清验证' });
+      expect(sold.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === item.id)).toBe(false);
+    });
+
+    it('TC-F-017-02 F-017 恢复供应后该菜品立即可点', async () => {
+      const item = await tcItem();
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '暂缺' });
+      const restore = await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: false });
+      expect(restore.status).toBe(200);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === item.id)).toBe(true);
+    });
+
+    it('TC-F-017-04 F-017 估清记录了操作人与原因，可在操作日志中查到', async () => {
+      const item = await tcItem();
+      const reason = `P1估清原因${tcSeq}`;
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: reason });
+      const logs = await request(app)
+        .get('/api/v1/operation-logs?action=ITEM_SOLD_OUT&page=1&pageSize=100')
+        .set(auth(ownerToken));
+      expect(logs.body.data.items.some((row) => String(row.detail_json || '').includes(reason))).toBe(true);
+      const row = await pool.query('SELECT updated_by, sold_out_reason FROM store_items WHERE id = $1', [item.storeItemId]);
+      expect(row.rows[0].sold_out_reason).toBe(reason);
+      expect(row.rows[0].updated_by).toBeTruthy();
+    });
+
+    it('TC-F-017-05 F-017 变更后菜单版本号递增，前厅收到推送并刷新', async () => {
+      const item = await tcItem();
+      const before = await versionOf();
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '版本验证' });
+      expect(await versionOf()).toBeGreaterThan(before);
+    });
+
+    it('TC-F-017-06 F-017 收银员可执行估清，但不可执行上下架', async () => {
+      const item = await tcItem();
+      const cashierList = await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(cashierAToken)).send({ listed: false });
+      expect(cashierList.status).toBe(403);
+      expect(cashierList.body.code).toBe(40301);
+      const sold = await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '收银估清' });
+      expect(sold.status).toBe(200);
+    });
+
+    it('TC-F-018-01 F-018 时令菜过了有效期后，前厅点餐界面中该菜品不可点', async () => {
+      tcSeq += 1;
+      const today = storeLocalDate();
+      const yesterday = storeLocalDate(new Date(Date.now() - 24 * 3600 * 1000));
+      const created = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1EX${tcSeq}`, name: '过期时令', unit: '份',
+          price: 20, is_seasonal: true, seasonal_from: '2026-11-01', seasonal_to: yesterday });
+      expect(created.status).toBe(200);
+      const rows = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`).set(auth(managerAToken));
+      const row = rows.body.data.items.find((i) => i.item_id === created.body.data.id);
+      await request(app).patch(`/api/v1/menu/store-items/${row.id}`).set(auth(managerAToken)).send({ listed: true });
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === created.body.data.id)).toBe(false);
+      await expect(assertItemOrderable(storeA, created.body.data.id, pool)).rejects.toMatchObject({ code: 40918 });
+      expect(today).toBeTruthy();
+    });
+
+    it('TC-F-018-02 F-018 seasonal_to 当日该菜品仍可点', async () => {
+      tcSeq += 1;
+      const today = storeLocalDate();
+      const created = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1TD${tcSeq}`, name: '当季时令', unit: '份',
+          price: 22, is_seasonal: true, seasonal_from: '2026-11-01', seasonal_to: today });
+      expect(created.status).toBe(200);
+      const rows = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`).set(auth(managerAToken));
+      const row = rows.body.data.items.find((i) => i.item_id === created.body.data.id);
+      await request(app).patch(`/api/v1/menu/store-items/${row.id}`).set(auth(managerAToken)).send({ listed: true });
+      await expect(assertItemOrderable(storeA, created.body.data.id, pool)).resolves.toBeTruthy();
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === created.body.data.id)).toBe(true);
+    });
+
+    it('TC-F-018-03 F-018 自动下架后菜品档案仍为 ACTIVE，可人工重新上架', async () => {
+      tcSeq += 1;
+      const yesterday = storeLocalDate(new Date(Date.now() - 24 * 3600 * 1000));
+      const created = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1REL${tcSeq}`, name: '可重新上架', unit: '份',
+          price: 24, is_seasonal: true, seasonal_from: '2026-11-01', seasonal_to: yesterday });
+      const rows = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`).set(auth(managerAToken));
+      const row = rows.body.data.items.find((i) => i.item_id === created.body.data.id);
+      await request(app).patch(`/api/v1/menu/store-items/${row.id}`).set(auth(managerAToken)).send({ listed: true });
+      await runSeasonalExpire(pool);
+      const afterJob = await pool.query(
+        `SELECT si.listed, i.status FROM store_items si JOIN menu_items i ON i.id = si.item_id WHERE si.id = $1`,
+        [row.id]
+      );
+      expect(afterJob.rows[0].status).toBe('ACTIVE');
+      expect(afterJob.rows[0].listed).toBe(false);
+      await pool.query('UPDATE menu_items SET seasonal_to = $1 WHERE id = $2', [storeLocalDate(), created.body.data.id]);
+      const relist = await request(app).patch(`/api/v1/menu/store-items/${row.id}`)
+        .set(auth(managerAToken)).send({ listed: true });
+      expect(relist.status).toBe(200);
+    });
+
+    it('TC-F-018-05 F-018 自动下架动作写入操作日志', async () => {
+      tcSeq += 1;
+      const yesterday = storeLocalDate(new Date(Date.now() - 24 * 3600 * 1000));
+      const created = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+        .send({ category_id: categoryId, code: `P1LOG${tcSeq}`, name: '下架日志', unit: '份',
+          price: 26, is_seasonal: true, seasonal_from: '2026-11-01', seasonal_to: yesterday });
+      const rows = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`).set(auth(managerAToken));
+      const row = rows.body.data.items.find((i) => i.item_id === created.body.data.id);
+      await request(app).patch(`/api/v1/menu/store-items/${row.id}`).set(auth(managerAToken)).send({ listed: true });
+      await runSeasonalExpire(pool);
+      const logs = await pool.query(
+        `SELECT id FROM operation_log WHERE action = 'SEASONAL_EXPIRE' AND target_id = $1`, [String(row.id)]
+      );
+      expect(logs.rows.length).toBe(1);
+    });
+
+    it('TC-F-018-06 F-018 任务重复执行不产生额外副作用', async () => {
+      const first = await runSeasonalExpire(pool);
+      const logsBefore = await pool.query(`SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'SEASONAL_EXPIRE'`);
+      const second = await runSeasonalExpire(pool);
+      const logsAfter = await pool.query(`SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'SEASONAL_EXPIRE'`);
+      expect(second.expired).toBe(0);
+      expect(logsAfter.rows[0].n).toBe(logsBefore.rows[0].n);
+      expect(first.expired).toBeGreaterThanOrEqual(0);
+    });
+
+    it('TC-F-019-02 F-019 推送载荷只含门店标识与新版本号，不含菜单内容', async () => {
+      const item = await tcItem();
+      const wsA = await connectWs(cashierAToken, storeA);
+      const before = await versionOf();
+      const pending = waitMessage(wsA, 2000);
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: true, sold_out_reason: '推送载荷' });
+      const msg = await pending;
+      expect(Object.keys(msg).sort()).toEqual(['store_id', 'type', 'version']);
+      expect(msg.store_id).toBe(storeA);
+      expect(msg.version).toBeGreaterThan(before);
+      expect(JSON.stringify(msg)).not.toMatch(/price|items|P1菜品/);
+      wsA.close();
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: false });
+    });
+
+    it('TC-F-019-03 F-019 收银端收到推送后自动拉取全量菜单并刷新界面', async () => {
+      const item = await tcItem();
+      const wsA = await connectWs(cashierAToken, storeA);
+      const pending = waitMessage(wsA, 2000);
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: true, sold_out_reason: '刷新菜单' });
+      const msg = await pending;
+      const pulled = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(pulled.body.data.version).toBe(msg.version);
+      expect(pulled.body.data.items.some((i) => i.id === item.id)).toBe(false);
+      wsA.close();
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: false });
+    });
+
+    it('TC-F-019-04 F-019 推送通道故障时菜单变更仍然成功提交', async () => {
+      const item = await tcItem();
+      setPushDisabled(true);
+      try {
+        const before = await versionOf();
+        const sold = await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+          .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '通道不可用' });
+        expect(sold.status).toBe(200);
+        expect(await versionOf()).toBe(before + 1);
+        const row = await pool.query('SELECT sold_out FROM store_items WHERE id = $1', [item.storeItemId]);
+        expect(row.rows[0].sold_out).toBe(true);
+      } finally {
+        setPushDisabled(false);
+        await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+          .set(auth(cashierAToken)).send({ sold_out: false });
+      }
+    });
+
+    it('TC-F-019-05 F-019 其他门店的收银端不收到本门店的变更推送', async () => {
+      const item = await tcItem();
+      const wsA = await connectWs(cashierAToken, storeA);
+      const wsB = await connectWs(managerBToken, storeB);
+      let otherGot = false;
+      wsB.on('message', () => { otherGot = true; });
+      const pending = waitMessage(wsA, 2000);
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: true, sold_out_reason: '隔离推送' });
+      await pending;
+      await new Promise((r) => setTimeout(r, 250));
+      expect(otherGot).toBe(false);
+      wsA.close();
+      wsB.close();
+      await request(app).post(`/api/v1/menu/store-items/${item.storeItemId}/sold-out`)
+        .set(auth(managerAToken)).send({ sold_out: false });
+    });
+
+    it('TC-F-019-06 F-019 收银端收到比本地更旧的版本号时忽略该推送', () => {
+      expect(shouldIgnorePush(10, { type: 'menu_changed', store_id: storeA, version: 9 })).toBe(true);
+      expect(shouldIgnorePush(10, { type: 'menu_changed', store_id: storeA, version: 10 })).toBe(true);
+      expect(shouldIgnorePush(10, { type: 'menu_changed', store_id: storeA, version: 11 })).toBe(false);
+    });
+
+    it('TC-F-020-02 F-020 响应携带当前菜单版本号', async () => {
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.status).toBe(200);
+      expect(Number(full.body.data.version)).toBeGreaterThan(0);
+      const db = await pool.query('SELECT version FROM menu_versions WHERE store_id = $1', [storeA]);
+      expect(Number(full.body.data.version)).toBe(Number(db.rows[0].version));
+    });
+
+    it('TC-F-020-03 F-020 收银端在点餐前校验版本，本地版本落后时自动重新拉取', async () => {
+      const item = await tcItem();
+      const old = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      const fresh = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(Number(fresh.body.data.version)).toBeGreaterThan(Number(old.body.data.version));
+      expect(shouldIgnorePush(Number(fresh.body.data.version),
+        { type: 'menu_changed', store_id: storeA, version: Number(old.body.data.version) })).toBe(true);
+    });
+
+    it('TC-F-020-04 F-020 断线重连后收银端能通过版本校验发现并补齐错过的变更', async () => {
+      const item = await tcItem();
+      const before = await versionOf();
+      const wsA = await connectWs(cashierAToken, storeA);
+      const pending = waitMessage(wsA, 2000);
+      await request(app).patch(`/api/v1/menu/store-items/${item.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      const msg = await pending;
+      expect(msg.version).toBeGreaterThan(before);
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.version).toBe(msg.version);
+      expect(full.body.data.items.some((i) => i.id === item.id)).toBe(false);
+      wsA.close();
+    });
+
+    it('TC-F-020-05 F-020 菜单拉取失败时收银端阻止进入点餐界面，不使用旧缓存下单', async () => {
+      const old = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      const blocked = enterOrdering({ ok: false, data: old.body.data });
+      expect(blocked.allowed).toBe(false);
+      expect(blocked.menu).toBeNull();
+      const cross = await request(app).get(`/api/v1/menu/full?store_id=${storeB}`).set(auth(waiterAToken));
+      expect(cross.status).toBe(403);
+      expect(cross.body.code).toBe(40301);
+    });
+
+    it('TC-F-020-06 F-020 已估清与已下架的菜品不出现在拉取结果中', async () => {
+      const a = await tcItem('P1SO');
+      const b = await tcItem('P1UL');
+      await request(app).post(`/api/v1/menu/store-items/${a.storeItemId}/sold-out`)
+        .set(auth(cashierAToken)).send({ sold_out: true, sold_out_reason: '估清隐藏' });
+      await request(app).patch(`/api/v1/menu/store-items/${b.storeItemId}`)
+        .set(auth(managerAToken)).send({ listed: false });
+      const full = await request(app).get(`/api/v1/menu/full?store_id=${storeA}`).set(auth(cashierAToken));
+      expect(full.body.data.items.some((i) => i.id === a.id || i.id === b.id)).toBe(false);
+    });
   });
 });

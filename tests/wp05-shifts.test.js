@@ -363,4 +363,279 @@ describe('WP-05 班次与交班', () => {
       message: '本门店没有进行中的班次'
     });
   });
+
+  let tcSeq = 0;
+  async function tcSetup() {
+    tcSeq += 1;
+    let shiftId;
+    const existing = await request(app).get('/api/v1/shifts?status=OPEN&page=1&pageSize=5')
+      .set(auth(cashierAToken));
+    const open = existing.body.data.items.find((r) => Number(r.store_id) === Number(storeA));
+    if (open) {
+      shiftId = open.id;
+    } else {
+      const opened = await request(app).post('/api/v1/shifts/open').set(auth(cashierAToken))
+        .send({ opening_cash: 200 });
+      expect(opened.status).toBe(200);
+      shiftId = opened.body.data.id;
+    }
+    const cat = await request(app).post('/api/v1/menu/categories').set(auth(ownerToken))
+      .send({ name: `TC班次菜${tcSeq}`, sort_order: 99 });
+    const item = await request(app).post('/api/v1/menu/items').set(auth(ownerToken))
+      .send({ category_id: cat.body.data.id, code: `TCS${tcSeq}`, name: '测试菜', unit: '份', price: 50, is_seasonal: false });
+    const listed = await request(app).get(`/api/v1/menu/store-items?store_id=${storeA}`).set(auth(managerAToken));
+    const row = listed.body.data.items.find((i) => i.item_id === item.body.data.id);
+    await request(app).patch(`/api/v1/menu/store-items/${row.id}`).set(auth(managerAToken)).send({ listed: true });
+    return { shiftId, itemId: item.body.data.id };
+  }
+
+  it('TC-F-054-01 F-054 开班成功后本门店可正常开台点餐结账', async () => {
+    const { itemId } = await tcSetup();
+    const table = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: `TC${tcSeq}`, seat_count: 4 });
+    expect(table.status).toBe(200);
+    await request(app).post(`/api/v1/tables/${table.body.data.id}/seat`).set(auth(waiterAToken))
+      .send({ guest_count: 2 });
+    const order = await request(app).post('/api/v1/orders').set(auth(cashierAToken))
+      .set('Idempotency-Key', idem('tc-open'))
+      .send({ table_id: table.body.data.id });
+    expect(order.status).toBe(200);
+    const line = await request(app).post(`/api/v1/orders/${order.body.data.id}/lines`).set(auth(cashierAToken))
+      .send({ item_id: itemId, quantity: 1 });
+    expect(line.status).toBe(200);
+    await request(app).post(`/api/v1/orders/${order.body.data.id}/apply-discount`).set(auth(cashierAToken)).send({});
+    const pay = await request(app).post(`/api/v1/orders/${order.body.data.id}/payments`).set(auth(cashierAToken))
+      .send({ method: 'CASH', amount: 50, tendered: 50 });
+    expect(pay.status).toBe(200);
+    const settled = await request(app).post(`/api/v1/orders/${order.body.data.id}/settle`).set(auth(cashierAToken)).send({});
+    expect(settled.status).toBe(200);
+    expect(settled.body.data.status).toBe('SETTLED');
+  });
+
+  async function cleanCloseShift(shiftId) {
+    const shift = await pool.query('SELECT opening_cash_fen FROM shifts WHERE id = $1', [shiftId]);
+    const cash = await pool.query(
+      `SELECT COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN amount_fen
+                              WHEN status = 'REFUNDED' THEN -amount_fen ELSE 0 END), 0)::int AS net
+         FROM payments WHERE shift_id = $1 AND method = 'CASH'`, [shiftId]
+    );
+    const closingCash = (Number(shift.rows[0].opening_cash_fen) + cash.rows[0].net) / 100;
+    return request(app).post(`/api/v1/shifts/${shiftId}/close`).set(auth(cashierAToken))
+      .send({ closing_cash: closingCash, diff_reason: 'TC核对' });
+  }
+
+  it('TC-F-055-01 F-055 交班后班次状态为 CLOSED，本班次无法再开台结账', async () => {
+    const { shiftId } = await tcSetup();
+    const closed = await cleanCloseShift(shiftId);
+    expect(closed.status).toBe(200);
+    expect(closed.body.data.status).toBe('CLOSED');
+    await expect(assertOpenShift(storeA, pool)).rejects.toMatchObject({ code: 40915 });
+    const table = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: `TCC${tcSeq}`, seat_count: 4 });
+    await request(app).post(`/api/v1/tables/${table.body.data.id}/seat`).set(auth(waiterAToken))
+      .send({ guest_count: 2 });
+    const denied = await request(app).post('/api/v1/orders').set(auth(cashierAToken))
+      .set('Idempotency-Key', idem('tc-noshift'))
+      .send({ table_id: table.body.data.id });
+    expect(denied.status).toBe(409);
+    expect(denied.body.code).toBe(40915);
+  });
+
+  it('TC-F-055-06 F-055 交班结果可在交班单中查到各支付方式的明细汇总', async () => {
+    const { shiftId } = await tcSetup();
+    const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_sa'`)).rows[0].id;
+    const orderId = await insertSettledOrder(shiftId, storeA, cashierId, `ORD-TC-${Date.now()}`);
+    await pool.query(
+      `INSERT INTO payments (order_id, store_id, shift_id, method, amount_fen, tendered_fen, change_fen, status, created_by)
+       VALUES ($1, $2, $3, 'CASH', 5000, 5000, 0, 'SUCCESS', $4)`,
+      [orderId, storeA, shiftId, cashierId]
+    );
+    await pool.query(
+      `INSERT INTO payments (order_id, store_id, shift_id, method, amount_fen, status, created_by)
+       VALUES ($1, $2, $3, 'WECHAT', 3000, 'SUCCESS', $4)`,
+      [orderId, storeA, shiftId, cashierId]
+    );
+    const closed = await cleanCloseShift(shiftId);
+    expect(closed.status).toBe(200);
+    const detail = await request(app).get(`/api/v1/shifts/${shiftId}`).set(auth(ownerToken));
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.payment_summary.CASH.net).toBe(50);
+    expect(detail.body.data.payment_summary.WECHAT.net).toBe(30);
+  });
+
+  describe('TC-F-054/F-055 P1/P2 1:1 拆分', () => {
+    let tc2Seq = 0;
+    async function freshShiftA(openingCash = 200) {
+      tc2Seq += 1;
+      const existing = await request(app).get('/api/v1/shifts?status=OPEN&page=1&pageSize=20')
+        .set(auth(cashierAToken));
+      const open = existing.body.data.items.find((r) => Number(r.store_id) === Number(storeA));
+      if (open) {
+        const closed = await cleanCloseShift(open.id);
+        expect(closed.status).toBe(200);
+      }
+      const opened = await request(app).post('/api/v1/shifts/open').set(auth(cashierAToken))
+        .set('Idempotency-Key', idem(`tc2-open-${tc2Seq}`))
+        .send({ opening_cash: openingCash });
+      expect(opened.status).toBe(200);
+      return opened.body.data;
+    }
+
+    it('TC-F-054-02 F-054 同门店重复开班被拒绝且返回 40941', async () => {
+      const shift = await freshShiftA(100);
+      const dup = await request(app).post('/api/v1/shifts/open').set(auth(cashierA2Token))
+        .send({ opening_cash: 150 });
+      expect(dup.status).toBe(409);
+      expect(dup.body.code).toBe(40941);
+      const negative = await request(app).post('/api/v1/shifts/open').set(auth(cashierA2Token))
+        .send({ opening_cash: -1 });
+      expect(negative.status).toBe(400);
+      expect(negative.body.message).toBe('备用金不能为负');
+      const count = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM shifts WHERE store_id = $1 AND status = 'OPEN'`, [storeA]
+      );
+      expect(count.rows[0].n).toBe(1);
+      expect(shift.status).toBe('OPEN');
+    });
+
+    it('TC-F-054-04 F-054 备用金记录在班次上并计入交班应有现金', async () => {
+      const shift = await freshShiftA(123);
+      expect(Number(shift.opening_cash_fen)).toBe(12300);
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_sa'`)).rows[0].id;
+      const orderId = await insertSettledOrder(shift.id, storeA, cashierId, `ORD-TC2-OPEN-${tc2Seq}`);
+      await pool.query(
+        `INSERT INTO payments (order_id, store_id, shift_id, method, amount_fen, tendered_fen, change_fen, status, created_by)
+         VALUES ($1, $2, $3, 'CASH', 5000, 5000, 0, 'SUCCESS', $4)`,
+        [orderId, storeA, shift.id, cashierId]
+      );
+      const closed = await cleanCloseShift(shift.id);
+      expect(closed.status).toBe(200);
+      expect(closed.body.data.opening_cash_fen).toBe(12300);
+      expect(closed.body.data.expected_cash).toBe(173);
+      expect(closed.body.data.cash_diff).toBe(0);
+    });
+
+    it('TC-F-054-05 F-054 班次归属的营业日按门店切分时刻计算，不是自然日', () => {
+      const twoAm = new Date('2026-12-21T18:00:00.000Z');
+      const fourAm = new Date('2026-12-21T20:00:00.000Z');
+      expect(businessDateFor('03:00', twoAm)).toBe('2026-12-21');
+      expect(businessDateFor('03:00', fourAm)).toBe('2026-12-22');
+    });
+
+    it('TC-F-054-06 F-054 开班操作产生操作日志', async () => {
+      const shift = await freshShiftA(80);
+      const logs = await pool.query(
+        `SELECT id FROM operation_log WHERE action = 'SHIFT_OPEN' AND target_id = $1`,
+        [String(shift.id)]
+      );
+      expect(logs.rows.length).toBe(1);
+    });
+
+    it('TC-F-055-02 F-055 应有现金等于备用金加本班次现金实收减现金退款', async () => {
+      const shift = await freshShiftA(200);
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_sa'`)).rows[0].id;
+      const orderId = await insertSettledOrder(shift.id, storeA, cashierId, `ORD-TC2-FORM-${tc2Seq}`);
+      await pool.query(
+        `INSERT INTO payments (order_id, store_id, shift_id, method, amount_fen, tendered_fen, change_fen, status, created_by)
+         VALUES ($1, $2, $3, 'CASH', 6000, 6000, 0, 'SUCCESS', $4)`,
+        [orderId, storeA, shift.id, cashierId]
+      );
+      await pool.query(
+        `INSERT INTO payments (order_id, store_id, shift_id, method, amount_fen, tendered_fen, change_fen, status, refunded_fen, created_by)
+         VALUES ($1, $2, $3, 'CASH', 1000, 1000, 0, 'REFUNDED', 1000, $4)`,
+        [orderId, storeA, shift.id, cashierId]
+      );
+      const closed = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 260, diff_reason: 'TC现金公式核对' });
+      expect(closed.status).toBe(200);
+      expect(closed.body.data.expected_cash).toBe(260);
+      expect(closed.body.data.expected_cash_fen).toBe(26000);
+      expect(closed.body.data.cash_diff).toBe(0);
+      expect(closed.body.data.payment_summary.CASH.received).toBe(70);
+      expect(closed.body.data.payment_summary.CASH.refund).toBe(10);
+    });
+
+    it('TC-F-055-03 F-055 实盘与应有不一致时差异被记录且必须填写说明', async () => {
+      const shift = await freshShiftA(100);
+      const noReason = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 110 });
+      expect(noReason.status).toBe(400);
+      expect(noReason.body.message).toBe('请填写现金差异说明');
+      const closed = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 110, diff_reason: 'TC长款核对' });
+      expect(closed.status).toBe(200);
+      expect(closed.body.data.expected_cash).toBe(100);
+      expect(closed.body.data.cash_diff).toBe(10);
+      expect(closed.body.data.cash_diff_fen).toBe(1000);
+      const row = await pool.query('SELECT diff_reason FROM shifts WHERE id = $1', [shift.id]);
+      expect(row.rows[0].diff_reason).toBe('TC长款核对');
+    });
+
+    it('TC-F-055-05 F-055 重复交班不产生两份交班记录', async () => {
+      const shift = await freshShiftA(50);
+      const first = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 50 });
+      expect(first.status).toBe(200);
+      const again = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 50 });
+      expect(again.status).toBe(409);
+      expect(again.body.code).toBe(40943);
+      const count = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM shifts WHERE id = $1 AND status = 'CLOSED'`, [shift.id]
+      );
+      expect(count.rows[0].n).toBe(1);
+      const logs = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'SHIFT_CLOSE' AND target_id = $1`,
+        [String(shift.id)]
+      );
+      expect(logs.rows[0].n).toBe(1);
+    });
+
+    it('TC-F-054-03 F-054 两个收银员同时开班只成功一个', async () => {
+      const existing = await request(app).get('/api/v1/shifts?status=OPEN&page=1&pageSize=20')
+        .set(auth(cashierAToken));
+      const open = existing.body.data.items.find((r) => Number(r.store_id) === Number(storeA));
+      if (open) {
+        const closed = await cleanCloseShift(open.id);
+        expect(closed.status).toBe(200);
+      }
+      const [first, second] = await Promise.all([
+        request(app).post('/api/v1/shifts/open').set(auth(cashierAToken))
+          .set('Idempotency-Key', idem('tc2-race-a')).send({ opening_cash: 100 }),
+        request(app).post('/api/v1/shifts/open').set(auth(cashierA2Token))
+          .set('Idempotency-Key', idem('tc2-race-b')).send({ opening_cash: 120 })
+      ]);
+      expect([first.status, second.status].sort()).toEqual([200, 409]);
+      const loser = first.status === 409 ? first : second;
+      expect(loser.body.code).toBe(40941);
+      const count = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM shifts WHERE store_id = $1 AND status = 'OPEN'`, [storeA]
+      );
+      expect(count.rows[0].n).toBe(1);
+    });
+
+    it('TC-F-055-04 F-055 本班次仍有未结账订单时交班被拒绝', async () => {
+      const shift = await freshShiftA(100);
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_sa'`)).rows[0].id;
+      await pool.query(
+        `INSERT INTO orders (order_no, store_id, shift_id, status, guest_count,
+            gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by)
+         VALUES ($1, $2, $3, 'OPEN', 1, 1000, 0, 0, 1000, 0, $4)`,
+        [`ORD-TC2-UNSETTLED-${tc2Seq}`, storeA, shift.id, cashierId]
+      );
+      const blocked = await request(app).post(`/api/v1/shifts/${shift.id}/close`)
+        .set(auth(cashierAToken)).send({ closing_cash: 100 });
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.code).toBe(40942);
+      const row = await pool.query('SELECT status FROM shifts WHERE id = $1', [shift.id]);
+      expect(row.rows[0].status).toBe('OPEN');
+      await pool.query(
+        `UPDATE orders SET status = 'SETTLED', paid_fen = 1000, settled_by = $2, settled_at = NOW()
+          WHERE order_no = $1`,
+        [`ORD-TC2-UNSETTLED-${tc2Seq}`, cashierId]
+      );
+      const cleaned = await cleanCloseShift(shift.id);
+      expect(cleaned.status).toBe(200);
+    });
+  });
 });

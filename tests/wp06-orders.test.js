@@ -584,4 +584,448 @@ describe('WP-06 点餐与订单', () => {
     expect(linedCancel.status).toBe(409);
     expect(linedCancel.body.message).toMatch(/已有菜品|不可取消/);
   });
+
+  let tcSeq = 0;
+  async function tcTableAndOrder() {
+    tcSeq += 1;
+    const table = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: `TCT${tcSeq}`, seat_count: 4 });
+    expect(table.status).toBe(200);
+    await seat(table.body.data.id, cashierAToken);
+    const opened = await openOrder(table.body.data.id, cashierAToken, idem(`tc-open-${tcSeq}`));
+    expect(opened.status).toBe(200);
+    return { tableId: table.body.data.id, orderId: opened.body.data.id, orderNo: opened.body.data.order_no };
+  }
+
+  it('TC-F-023-05 F-023 已结账订单加菜被拒绝', async () => {
+    const { orderId } = await tcTableAndOrder();
+    await pool.query(`UPDATE orders SET status = 'SETTLED', settled_at = NOW() WHERE id = $1`, [orderId]);
+    const res = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+      .send({ item_id: itemMain, quantity: 1 });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40919);
+  });
+
+  it('TC-F-021-06 F-021 order_no 按 ORD-YYYYMMDD-NNNN 生成且同门店内不重复', async () => {
+    const a = await tcTableAndOrder();
+    const b = await tcTableAndOrder();
+    expect(a.orderNo).toMatch(/^ORD-\d{8}-\d{4}$/);
+    expect(b.orderNo).toMatch(/^ORD-\d{8}-\d{4}$/);
+    expect(a.orderNo).not.toBe(b.orderNo);
+    const rows = await pool.query('SELECT order_no FROM orders WHERE store_id = $1', [storeA]);
+    const nos = rows.rows.map((r) => r.order_no);
+    expect(new Set(nos).size).toBe(nos.length);
+  });
+
+  it('TC-F-021-07 F-021 重复 Idempotency-Key 返回首次创建的订单，不重复建单', async () => {
+    tcSeq += 1;
+    const key = idem(`tc-idem-${tcSeq}`);
+    const table = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+      .send({ store_id: storeA, area: '大厅', table_no: `TCI${tcSeq}`, seat_count: 4 });
+    await seat(table.body.data.id, cashierAToken);
+    const first = await openOrder(table.body.data.id, cashierAToken, key);
+    expect(first.status).toBe(200);
+    const second = await openOrder(table.body.data.id, cashierAToken, key);
+    expect(second.status).toBe(200);
+    expect(second.body.data.id).toBe(first.body.data.id);
+    const rows = await pool.query('SELECT COUNT(*)::int AS n FROM orders WHERE table_id = $1', [table.body.data.id]);
+    expect(rows.rows[0].n).toBe(1);
+  });
+
+  it('TC-F-024-05 F-024 已结账订单退菜被拒绝并提示走退单审批', async () => {
+    const { orderId } = await tcTableAndOrder();
+    const line = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+      .send({ item_id: itemMain, quantity: 1 });
+    expect(line.status).toBe(200);
+    await pool.query(`UPDATE orders SET status = 'SETTLED', settled_at = NOW() WHERE id = $1`, [orderId]);
+    const res = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+      .set(auth(cashierAToken)).send({ returned_quantity: 1, returned_reason: '结账后退' });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40919);
+    expect(res.body.message).toMatch(/退单审批/);
+  });
+
+  describe('TC-F-021~F-027 P1/P2 1:1 拆分', () => {
+    async function addLine(orderId, qty = 1, extra = {}) {
+      const res = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+        .set('Idempotency-Key', idem(`tc2-line-${orderId}-${Date.now()}-${Math.random()}`))
+        .send({ item_id: itemMain, quantity: qty, ...extra });
+      return res;
+    }
+
+    it('TC-F-021-01 F-021 开台成功后生成订单，状态为 OPEN，金额字段均为 0', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(detail.status).toBe(200);
+      expect(detail.body.data.status).toBe('OPEN');
+      expect(detail.body.data.gross).toBe(0);
+      expect(detail.body.data.receivable).toBe(0);
+      expect(detail.body.data.paid).toBe(0);
+      expect(detail.body.data.debt).toBe(0);
+    });
+
+    it('TC-F-021-02 F-021 桌台状态由 SEATED 变为 ORDERED，看板上显示订单号', async () => {
+      const { tableId, orderNo } = await tcTableAndOrder();
+      const row = await pool.query('SELECT status FROM dining_tables WHERE id = $1', [tableId]);
+      expect(row.rows[0].status).toBe('ORDERED');
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(cashierAToken));
+      expect(board.body.data.items.find((t) => t.id === tableId).order_no).toBe(orderNo);
+    });
+
+    it('TC-F-021-04 F-021 本门店无 OPEN 班次时开台被拒绝', async () => {
+      tcSeq += 1;
+      const table = await request(app).post('/api/v1/tables').set(auth(managerBToken))
+        .send({ store_id: storeB, area: '大厅', table_no: `TCNOS${tcSeq}`, seat_count: 4 });
+      expect(table.status).toBe(200);
+      await seat(table.body.data.id, managerBToken);
+      const shifted = await pool.query(
+        `UPDATE shifts SET status = 'CLOSED', closed_at = NOW()
+          WHERE store_id = $1 AND status = 'OPEN' RETURNING id`, [storeB]
+      );
+      try {
+        const blocked = await openOrder(table.body.data.id, managerBToken, idem(`tc-noshift-${tcSeq}`));
+        expect(blocked.status).toBe(409);
+        expect(blocked.body.code).toBe(40915);
+      } finally {
+        if (shifted.rows[0]) {
+          await pool.query(`UPDATE shifts SET status = 'OPEN', closed_at = NULL WHERE id = $1`, [shifted.rows[0].id]);
+        }
+      }
+    });
+
+    it('TC-F-022-01 F-022 下单成功后订单行出现在订单详情中，金额为单价乘数量', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 2);
+      expect(line.status).toBe(200);
+      expect(Number(line.body.data.line_amount)).toBe(Number(line.body.data.unit_price) * 2);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      const found = detail.body.data.lines.find((r) => r.id === line.body.data.id);
+      expect(Number(found.line_amount)).toBe(Number(found.unit_price) * 2);
+    });
+
+    it('TC-F-022-02 F-022 订单原价合计等于全部 ACTIVE 订单行的 line_amount_fen 之和', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      await addLine(orderId, 2);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      const sum = detail.body.data.lines.filter((r) => r.status === 'ACTIVE')
+        .reduce((s, r) => s + Number(r.line_amount), 0);
+      expect(Number(detail.body.data.gross)).toBe(sum);
+    });
+
+    it('TC-F-022-03 F-022 已估清菜品下单被拒绝且返回 40917', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const res = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+        .send({ item_id: itemSold, quantity: 1 });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe(40917);
+    });
+
+    it('TC-F-022-04 F-022 未上架菜品下单被拒绝且返回 40916', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const res = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+        .send({ item_id: itemUnlisted, quantity: 1 });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe(40916);
+    });
+
+    it('TC-F-022-05 F-022 订单行固化了下单时的菜名与单价，后续菜品改价不影响该订单', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      const original = await pool.query('SELECT price_fen, name FROM menu_items WHERE id = $1', [itemMain]);
+      try {
+        await request(app).patch(`/api/v1/menu/items/${itemMain}`).set(auth(ownerToken))
+          .send({ price: Number(original.rows[0].price_fen) / 100 + 10, name: '改价测试菜' });
+        const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+        const row = detail.body.data.lines.find((r) => r.id === line.body.data.id);
+        expect(Number(row.unit_price)).toBe(Number(line.body.data.unit_price));
+        expect(row.item_name_snapshot).toBe(line.body.data.item_name_snapshot);
+      } finally {
+        await pool.query('UPDATE menu_items SET price_fen = $1, name = $2 WHERE id = $3',
+          [original.rows[0].price_fen, original.rows[0].name, itemMain]);
+      }
+    });
+
+    it('TC-F-022-06 F-022 做法与忌口备注完整保存并在订单详情与后厨单中显示', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1, { cooking_note: '少盐', avoid_note: '不吃葱' });
+      expect(line.status).toBe(200);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(detail.body.data.lines[0].cooking_note).toBe('少盐');
+      expect(detail.body.data.lines[0].avoid_note).toBe('不吃葱');
+      const printed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(printed.status).toBe(200);
+      expect(printed.body.data.payload.lines[0].cooking_note).toBe('少盐');
+      expect(printed.body.data.payload.lines[0].avoid_note).toBe('不吃葱');
+    });
+
+    it('TC-F-023-01 F-023 加菜后订单行增加，订单原价合计同步增加', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const first = await addLine(orderId, 1);
+      const before = (await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken))).body.data.gross;
+      const second = await addLine(orderId, 2);
+      const after = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(after.body.data.lines.length).toBe(2);
+      expect(Number(after.body.data.gross)).toBe(Number(before) + Number(second.body.data.line_amount));
+      expect(first.status).toBe(200);
+    });
+
+    it('TC-F-023-02 F-023 加菜与首次下单适用完全相同的菜品可见性校验', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      const sold = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+        .send({ item_id: itemSold, quantity: 1 });
+      expect(sold.status).toBe(409);
+      expect(sold.body.code).toBe(40917);
+      const unlisted = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierAToken))
+        .send({ item_id: itemUnlisted, quantity: 1 });
+      expect(unlisted.status).toBe(409);
+      expect(unlisted.body.code).toBe(40916);
+    });
+
+    it('TC-F-023-03 F-023 加菜产生的新订单行 kitchen_printed 为 false，会被后厨单打印任务选中', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      const added = await addLine(orderId, 1);
+      expect(added.body.data.kitchen_printed).toBe(false);
+      const printed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(printed.status).toBe(200);
+      expect(printed.body.data.payload.lines.map((r) => r.line_id)).toContain(added.body.data.id);
+    });
+
+    it('TC-F-023-04 F-023 此前已打印过的那部分订单行不会被重复打印', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const first = await addLine(orderId, 1);
+      await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`).set(auth(cashierAToken)).send({});
+      const added = await addLine(orderId, 1);
+      const printed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(printed.status).toBe(200);
+      const ids = printed.body.data.payload.lines.map((r) => r.line_id);
+      expect(ids).toEqual([added.body.data.id]);
+      expect(ids).not.toContain(first.body.data.id);
+    });
+
+    it('TC-F-024-01 F-024 退菜后订单原价合计减少对应金额', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 2);
+      const before = Number((await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken))).body.data.gross);
+      const ret = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+        .set(auth(cashierAToken)).send({ returned_quantity: 1, returned_reason: '上错菜' });
+      expect(ret.status).toBe(200);
+      const after = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(Number(after.body.data.gross)).toBe(before - Number(line.body.data.unit_price));
+    });
+
+    it('TC-F-024-03 F-024 整行退完后该订单行状态为 RETURNED，不计入订单金额', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      const ret = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+        .set(auth(cashierAToken)).send({ returned_quantity: 1, returned_reason: '退整行' });
+      expect(ret.status).toBe(200);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(detail.body.data.lines.find((r) => r.id === line.body.data.id).status).toBe('RETURNED');
+      expect(Number(detail.body.data.gross)).toBe(0);
+    });
+
+    it('TC-F-024-04 F-024 订单行记录退回数量、原因、操作人与时间', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+        .set(auth(cashierAToken)).send({ returned_quantity: 1, returned_reason: '顾客取消' });
+      const row = await pool.query(
+        `SELECT returned_quantity, returned_reason, returned_by, returned_at FROM order_lines WHERE id = $1`,
+        [line.body.data.id]
+      );
+      expect(Number(row.rows[0].returned_quantity)).toBe(1);
+      expect(row.rows[0].returned_reason).toBe('顾客取消');
+      expect(row.rows[0].returned_by).toBeTruthy();
+      expect(row.rows[0].returned_at).toBeTruthy();
+    });
+
+    it('TC-F-024-06 F-024 退回数量为 0 或负数时被拒绝', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      for (const qty of [0, -1]) {
+        const res = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+          .set(auth(cashierAToken)).send({ returned_quantity: qty, returned_reason: '非法数量' });
+        expect(res.status).toBe(400);
+      }
+    });
+
+    it('TC-F-025-01 F-025 分页 total 与符合筛选条件的实际条数一致', async () => {
+      await tcTableAndOrder();
+      const listed = await request(app).get('/api/v1/orders?page=1&pageSize=10&status=OPEN')
+        .set(auth(cashierAToken));
+      expect(listed.status).toBe(200);
+      const count = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM orders WHERE store_id = $1 AND status = 'OPEN'`, [storeA]
+      );
+      expect(Number(listed.body.data.total)).toBe(count.rows[0].n);
+    });
+
+    it('TC-F-025-02 F-025 默认按 created_at 倒序排列', async () => {
+      const listed = await request(app).get('/api/v1/orders?page=1&pageSize=20')
+        .set(auth(cashierAToken));
+      expect(listed.status).toBe(200);
+      const times = listed.body.data.items.map((r) => new Date(r.created_at).getTime());
+      expect(times).toEqual([...times].sort((a, b) => b - a));
+    });
+
+    it('TC-F-025-03 F-025 订单详情包含全部订单行（含 RETURNED 状态）与其做法忌口备注', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1, { cooking_note: '微辣', avoid_note: '不要蒜' });
+      await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/return`)
+        .set(auth(cashierAToken)).send({ returned_quantity: 1, returned_reason: '退菜' });
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      const row = detail.body.data.lines.find((r) => r.id === line.body.data.id);
+      expect(row.status).toBe('RETURNED');
+      expect(row.cooking_note).toBe('微辣');
+      expect(row.avoid_note).toBe('不要蒜');
+    });
+
+    it('TC-F-025-05 F-025 已作废订单可被查询到并明确标识状态', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await pool.query(`UPDATE orders SET status = 'VOIDED', void_reason = 'P1测试作废' WHERE id = $1`, [orderId]);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(detail.status).toBe(200);
+      expect(detail.body.data.status).toBe('VOIDED');
+    });
+
+    it('TC-F-025-06 F-025 WAITER 查到的订单详情不含任何金额字段', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      const waiterDetail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(waiterAToken));
+      expect(waiterDetail.status).toBe(200);
+      for (const key of ['gross', 'gross_fen', 'discount', 'discount_fen', 'receivable', 'receivable_fen', 'paid', 'paid_fen']) {
+        expect(Object.prototype.hasOwnProperty.call(waiterDetail.body.data, key)).toBe(false);
+      }
+      for (const line of waiterDetail.body.data.lines) {
+        expect(Object.prototype.hasOwnProperty.call(line, 'unit_price')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(line, 'line_amount')).toBe(false);
+      }
+    });
+
+    it('TC-F-025-07 F-025 MANAGER 查询其他门店订单返回 40301', async () => {
+      const row = await pool.query('SELECT id FROM orders WHERE store_id = $1 ORDER BY id LIMIT 1', [storeB]);
+      const res = await request(app).get(`/api/v1/orders/${row.rows[0].id}`).set(auth(managerAToken));
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe(40301);
+    });
+
+    it('TC-F-026-01 F-026 后厨单包含桌号、订单号、菜品名、数量、做法备注、忌口备注', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 2, { cooking_note: '大火', avoid_note: '不放姜' });
+      const printed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(printed.status).toBe(200);
+      const payload = printed.body.data.payload;
+      expect(payload.order_no).toMatch(/^ORD-/);
+      expect(payload.table_no).toBeTruthy();
+      expect(payload.lines[0].quantity).toBe(2);
+      expect(payload.lines[0].item_name).toBe(line.body.data.item_name_snapshot);
+      expect(payload.lines[0].cooking_note).toBe('大火');
+      expect(payload.lines[0].avoid_note).toBe('不放姜');
+    });
+
+    it('TC-F-026-02 F-026 同一订单行不会被打印两次', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      const first = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(first.status).toBe(200);
+      const again = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(again.status).toBe(400);
+      expect(again.body.message).toBe('没有需要打印的菜品');
+    });
+
+    it('TC-F-026-04 F-026 打印失败时任务状态为 FAILED 且订单行保持未打印', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      setPrintFailForTest(true);
+      const failed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      setPrintFailForTest(false);
+      expect(failed.status).toBe(500);
+      expect(failed.body.code).toBe(50006);
+      const job = await pool.query(
+        `SELECT status FROM print_jobs WHERE order_id = $1 ORDER BY id DESC LIMIT 1`, [orderId]
+      );
+      expect(job.rows[0].status).toBe('FAILED');
+      const row = await pool.query('SELECT kitchen_printed FROM order_lines WHERE id = $1', [line.body.data.id]);
+      expect(row.rows[0].kitchen_printed).toBe(false);
+    });
+
+    it('TC-F-026-05 F-026 打印失败可重打成功', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      setPrintFailForTest(true);
+      await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`).set(auth(cashierAToken)).send({});
+      setPrintFailForTest(false);
+      const retry = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+        .set(auth(cashierAToken)).send({});
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.payload.lines.map((r) => r.line_id)).toContain(line.body.data.id);
+      const row = await pool.query('SELECT kitchen_printed FROM order_lines WHERE id = $1', [line.body.data.id]);
+      expect(row.rows[0].kitchen_printed).toBe(true);
+    });
+
+    it('TC-F-026-06 F-026 打印动作不阻塞下单事务', async () => {
+      const { orderId } = await tcTableAndOrder();
+      await addLine(orderId, 1);
+      setPrintFailForTest(true);
+      try {
+        const failed = await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`)
+          .set(auth(cashierAToken)).send({});
+        expect(failed.status).toBe(500);
+        expect(failed.body.code).toBe(50006);
+        const added = await addLine(orderId, 1);
+        expect(added.status).toBe(200);
+      } finally {
+        setPrintFailForTest(false);
+      }
+    });
+
+    it('TC-F-027-01 F-027 标记出品后订单行在订单详情中显示为已出品', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`).set(auth(cashierAToken)).send({});
+      const served = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/served`)
+        .set(auth(waiterAToken)).send({});
+      expect(served.status).toBe(200);
+      expect(served.body.data.served).toBe(true);
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierAToken));
+      expect(detail.body.data.lines[0].served).toBe(true);
+    });
+
+    it('TC-F-027-02 F-027 未打印后厨单的订单行无法标记出品', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      const served = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/served`)
+        .set(auth(waiterAToken)).send({});
+      expect(served.status).toBe(409);
+      expect(served.body.code).toBe(40922);
+    });
+
+    it('TC-F-027-03 F-027 重复标记同一订单行不报错', async () => {
+      const { orderId } = await tcTableAndOrder();
+      const line = await addLine(orderId, 1);
+      await request(app).post(`/api/v1/orders/${orderId}/print-kitchen`).set(auth(cashierAToken)).send({});
+      const first = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/served`)
+        .set(auth(waiterAToken)).send({});
+      const again = await request(app).post(`/api/v1/orders/${orderId}/lines/${line.body.data.id}/served`)
+        .set(auth(cashierAToken)).send({});
+      expect(first.status).toBe(200);
+      expect(again.status).toBe(200);
+      const logs = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM operation_log WHERE action = 'ORDER_LINE_SERVED' AND target_id = $1`,
+        [String(line.body.data.id)]
+      );
+      expect(logs.rows[0].n).toBe(1);
+    });
+  });
 });

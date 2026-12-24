@@ -306,6 +306,23 @@ describe('WP-12 收银端联调与断网降级', () => {
     ]);
   });
 
+  it('TC-F-064-02 F-064 断网期间开台、下单、结账按钮不可点击', async () => {
+    const board = fs.readFileSync(path.join(ROOT, 'web/src/views/TableBoardView.vue'), 'utf8');
+    const pos = fs.readFileSync(path.join(ROOT, 'web/src/views/OrderPosView.vue'), 'utf8');
+    const checkout = fs.readFileSync(path.join(ROOT, 'web/src/views/CheckoutView.vue'), 'utf8');
+    expect(board).toMatch(/:disabled="offline"/);
+    expect(pos).toMatch(/:disabled="offline"/);
+    expect(checkout).toMatch(/:disabled="offline/);
+    const conn = await import('../web/src/composables/useConnectivity.js');
+    conn.resetConnectivityForTest();
+    conn.noteHeartbeatFailure();
+    conn.noteHeartbeatFailure();
+    conn.noteHeartbeatFailure();
+    expect(conn.isOffline()).toBe(true);
+    expect(conn.useConnectivity().cashierLocked.value).toBe(true);
+    conn.resetConnectivityForTest();
+  });
+
   it('性能：下单、菜单全量、结账 P95 达标', async () => {
     await request(app).post('/api/v1/shifts/open').set(auth(cashierToken)).send({ opening_cash: 200 });
     const menuSamples = [];
@@ -367,5 +384,130 @@ describe('WP-12 收银端联调与断网降级', () => {
     expect(report.menu_p95).toBeLessThanOrEqual(500);
     expect(report.settle_p95).toBeLessThanOrEqual(800);
     expect(report.concurrent_menu_p95).toBeLessThanOrEqual(500);
+  });
+
+  describe('TC-F-064 P1 1:1 拆分', () => {
+    let conn;
+    let originalFetch;
+    let fetchCalls;
+
+    beforeEach(async () => {
+      const store = {};
+      global.localStorage = {
+        getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
+        setItem: (key, value) => { store[key] = String(value); },
+        removeItem: (key) => { delete store[key]; }
+      };
+      conn = await import('../web/src/composables/useConnectivity.js');
+      conn.resetConnectivityForTest();
+      originalFetch = global.fetch;
+      fetchCalls = [];
+      global.fetch = async (url, options = {}) => {
+        fetchCalls.push({ url, method: (options.method || 'GET').toUpperCase() });
+        return {
+          ok: true,
+          json: async () => ({ code: 0, message: 'ok', data: { version: 8, items: [] } })
+        };
+      };
+    });
+
+    afterEach(() => {
+      conn.resetConnectivityForTest();
+      if (originalFetch === undefined) delete global.fetch;
+      else global.fetch = originalFetch;
+    });
+
+    it('TC-F-064-01 F-064 心跳连续 3 次失败后界面显示断网提示', async () => {
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      expect(conn.isOffline()).toBe(false);
+      expect(conn.getFailCount()).toBe(2);
+      conn.noteHeartbeatFailure();
+      expect(conn.isOffline()).toBe(true);
+      expect(conn.OFFLINE_MESSAGE).toBe('网络已断开，暂时无法收银，请检查网络');
+      expect(conn.useConnectivity().offline.value).toBe(true);
+    });
+
+    it('TC-F-064-03 F-064 断网期间不发起任何写请求', async () => {
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      const { api } = await import('../web/src/api/http.js');
+      await expect(api('/api/v1/orders', { method: 'POST', body: { table_id: 1 } }))
+        .rejects.toMatchObject({ code: 50010 });
+      await expect(api('/api/v1/orders/1/lines', { method: 'POST', body: {} }))
+        .rejects.toMatchObject({ code: 50010 });
+      await expect(api('/api/v1/orders/1/settle', { method: 'POST', body: {} }))
+        .rejects.toMatchObject({ code: 50010 });
+      expect(fetchCalls.filter((row) => row.method !== 'GET')).toEqual([]);
+      await api('/api/v1/orders/1');
+      expect(fetchCalls.some((row) => row.method === 'GET')).toBe(true);
+    });
+
+    it('TC-F-064-04 F-064 恢复连接后自动解除限制并重新拉取菜单', async () => {
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      expect(conn.isOffline()).toBe(true);
+      conn.setLocalMenuVersion(3);
+      conn.noteHeartbeatSuccess();
+      expect(conn.isOffline()).toBe(false);
+      expect(conn.useConnectivity().cashierLocked.value).toBe(false);
+      expect(conn.consumeRecoveredNotice()).toBe(true);
+      expect(conn.RECOVERED_MESSAGE).toBe('网络已恢复');
+      const pulled = await conn.recheckMenuVersion(async () => ({ version: 8, items: [{ id: 1 }] }));
+      expect(pulled.refreshed).toBe(true);
+      expect(conn.getLocalMenuVersion()).toBe(8);
+    });
+
+    it('TC-F-064-05 F-064 断网提示为显式横幅，不会静默失败', () => {
+      const layout = fs.readFileSync(path.join(ROOT, 'web/src/layouts/MainLayout.vue'), 'utf8');
+      const css = fs.readFileSync(path.join(ROOT, 'web/src/styles.css'), 'utf8');
+      const httpSrc = fs.readFileSync(path.join(ROOT, 'web/src/api/http.js'), 'utf8');
+      expect(layout).toMatch(/网络已断开，暂时无法收银，请检查网络/);
+      expect(layout).toMatch(/offline/);
+      expect(css).toMatch(/\.offline/);
+      expect(httpSrc).toMatch(/assertCashierWrite|50010/);
+    });
+
+    it('TC-F-064-06 F-064 已结账的订单数据不因断网丢失', async () => {
+      const table = await request(app).post('/api/v1/tables').set(auth(managerToken))
+        .send({ store_id: storeA, area: '大厅', table_no: `TC64${tableSeq}`, seat_count: 4 });
+      tableSeq += 1;
+      expect(table.status).toBe(200);
+      await request(app).post(`/api/v1/tables/${table.body.data.id}/seat`)
+        .set(auth(waiterToken)).send({ guest_count: 2 });
+      const opened = await request(app).post('/api/v1/orders').set(auth(cashierToken))
+        .set('Idempotency-Key', idem('tc64-open')).send({ table_id: table.body.data.id });
+      expect(opened.status).toBe(200);
+      const orderId = opened.body.data.id;
+      const added = await request(app).post(`/api/v1/orders/${orderId}/lines`).set(auth(cashierToken))
+        .send({ item_id: item50, quantity: 1 });
+      expect(added.status).toBe(200);
+      await request(app).post(`/api/v1/orders/${orderId}/apply-discount`).set(auth(cashierToken)).send({});
+      const detail = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierToken));
+      const receivable = detail.body.data.receivable;
+      const pay = await request(app).post(`/api/v1/orders/${orderId}/payments`).set(auth(cashierToken))
+        .send({ method: 'CASH', amount: receivable, tendered: receivable });
+      expect(pay.status).toBe(200);
+      const settled = await request(app).post(`/api/v1/orders/${orderId}/settle`)
+        .set(auth(cashierToken)).send({});
+      expect(settled.status).toBe(200);
+
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      conn.noteHeartbeatFailure();
+      expect(conn.isOffline()).toBe(true);
+      expect(conn.useConnectivity().cashierLocked.value).toBe(true);
+
+      const after = await request(app).get(`/api/v1/orders/${orderId}`).set(auth(cashierToken));
+      expect(after.status).toBe(200);
+      expect(after.body.data.status).toBe('SETTLED');
+      expect(after.body.data.receivable).toBe(receivable);
+      expect(after.body.data.payments.length).toBeGreaterThan(0);
+      const row = await pool.query('SELECT status, receivable_fen, paid_fen FROM orders WHERE id = $1', [orderId]);
+      expect(row.rows[0].status).toBe('SETTLED');
+      expect(Number(row.rows[0].paid_fen)).toBe(Number(row.rows[0].receivable_fen));
+    });
   });
 });

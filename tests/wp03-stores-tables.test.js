@@ -579,6 +579,302 @@ describe('WP-03 门店与桌台', () => {
     expect(count.rows[0].n).toBe(1);
   });
 
+  describe('TC-F-008~F-012 P1/P2 1:1 拆分', () => {
+    let tcSeq = 800;
+
+    async function tcStore() {
+      tcSeq += 1;
+      const code = `TCP1S${tcSeq}`;
+      const res = await request(app).post('/api/v1/stores').set(auth(ownerToken))
+        .set('Idempotency-Key', idem(`tc-store-${tcSeq}`))
+        .send({ code, name: `P1门店${tcSeq}`, business_day_cutoff: '03:00' });
+      expect(res.status).toBe(200);
+      return { id: res.body.data.id, code };
+    }
+
+    async function tcTable(tableNo, storeId = storeA, token = managerAToken) {
+      tcSeq += 1;
+      const no = tableNo || `TCP1T${tcSeq}`;
+      const res = await request(app).post('/api/v1/tables').set(auth(token))
+        .set('Idempotency-Key', idem(`tc-table-${tcSeq}`))
+        .send({ store_id: storeId, area: '大厅', table_no: no, seat_count: 4 });
+      expect(res.status).toBe(200);
+      return { id: res.body.data.id, table_no: no };
+    }
+
+    it('TC-F-008-01 F-008 新建门店后可在门店列表中查到，状态为 ACTIVE', async () => {
+      const s = await tcStore();
+      const list = await request(app).get('/api/v1/stores?page=1&pageSize=100').set(auth(ownerToken));
+      expect(list.status).toBe(200);
+      const found = list.body.data.items.find((x) => x.code === s.code);
+      expect(found).toBeTruthy();
+      expect(found.status).toBe('ACTIVE');
+    });
+
+    it('TC-F-008-03 F-008 修改 code 的请求被拒绝', async () => {
+      const s = await tcStore();
+      const dup = await request(app).post('/api/v1/stores').set(auth(ownerToken))
+        .send({ code: s.code, name: '重复', business_day_cutoff: '03:00' });
+      expect(dup.status).toBe(409);
+      expect(dup.body.code).toBe(40902);
+      const changed = await request(app).patch(`/api/v1/stores/${s.id}`).set(auth(ownerToken))
+        .send({ code: 'TCP1CHANGED' });
+      expect(changed.status).toBe(400);
+      expect(changed.body.code).toBe(40001);
+    });
+
+    it('TC-F-008-04 F-008 闭店后的门店不出现在收银端的门店选择列表中', async () => {
+      const s = await tcStore();
+      const closed = await request(app).patch(`/api/v1/stores/${s.id}`).set(auth(ownerToken))
+        .send({ status: 'CLOSED' });
+      expect(closed.status).toBe(200);
+      const selectable = await request(app).get('/api/v1/stores?selectable=1&page=1&pageSize=100')
+        .set(auth(ownerToken));
+      expect(selectable.body.data.items.some((x) => x.id === s.id)).toBe(false);
+      expect(selectable.body.data.items.every((x) => x.status === 'ACTIVE')).toBe(true);
+    });
+
+    it('TC-F-008-05 F-008 闭店门店的历史订单与报表仍可查询', async () => {
+      const s = await tcStore();
+      const orderNo = `ORD-TCP1-${s.code}`;
+      const ownerId = (await pool.query(`SELECT id FROM users WHERE role = 'OWNER' LIMIT 1`)).rows[0].id;
+      const shift = await pool.query(
+        `INSERT INTO shifts (store_id, shift_no, business_date, status, opened_by, opening_cash_fen, closed_by, closed_at)
+         VALUES ($1, $2, '2026-12-21', 'CLOSED', $3, 0, $3, NOW()) RETURNING id`,
+        [s.id, `SHF-TCP1-${s.code}`, ownerId]
+      );
+      await pool.query(
+        `INSERT INTO orders (order_no, store_id, shift_id, status, guest_count, gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by, settled_by, settled_at)
+         VALUES ($1, $2, $3, 'SETTLED', 1, 1000, 0, 0, 1000, 1000, $4, $4, NOW())`,
+        [orderNo, s.id, shift.rows[0].id, ownerId]
+      );
+      const closed = await request(app).patch(`/api/v1/stores/${s.id}`).set(auth(ownerToken))
+        .send({ status: 'CLOSED' });
+      expect(closed.status).toBe(200);
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+      const report = await request(app)
+        .get(`/api/v1/reports/daily?store_id=${s.id}&date_from=${today}&date_to=${today}`)
+        .set(auth(ownerToken));
+      expect(report.status).toBe(200);
+      const row = await pool.query('SELECT order_no FROM orders WHERE store_id = $1', [s.id]);
+      expect(row.rows[0].order_no).toBe(orderNo);
+    });
+
+    it('TC-F-008-06 F-008 门店操作产生一条操作日志', async () => {
+      const s = await tcStore();
+      const logs = await pool.query(
+        `SELECT id FROM operation_log WHERE action = 'STORE_CREATE' AND target_id = $1`, [String(s.id)]
+      );
+      expect(logs.rows.length).toBe(1);
+    });
+
+    it('TC-F-009-02 F-009 同门店重复桌号被拒绝且返回 40903', async () => {
+      const t = await tcTable();
+      const dup = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+        .send({ store_id: storeA, area: '大厅', table_no: t.table_no, seat_count: 4 });
+      expect(dup.status).toBe(409);
+      expect(dup.body.code).toBe(40903);
+      const badSeats = await request(app).post('/api/v1/tables').set(auth(managerAToken))
+        .send({ store_id: storeA, area: '大厅', table_no: `${t.table_no}X`, seat_count: 0 });
+      expect(badSeats.status).toBe(400);
+      expect(badSeats.body.code).toBe(40001);
+    });
+
+    it('TC-F-009-03 F-009 被占用的桌台无法停用', async () => {
+      const t = await tcTable();
+      const seat = await request(app).post(`/api/v1/tables/${t.id}/seat`)
+        .set(auth(waiterAToken)).send({ guest_count: 2 });
+      expect(seat.status).toBe(200);
+      const disabled = await request(app).patch(`/api/v1/tables/${t.id}`).set(auth(managerAToken))
+        .send({ enabled: false });
+      expect(disabled.status).toBe(409);
+      expect(disabled.body.code).toBe(40904);
+      expect(disabled.body.message).toBe('桌台使用中，不可停用');
+    });
+
+    it('TC-F-009-04 F-009 MANAGER 无法查看或修改其他门店的桌台', async () => {
+      const existing = await pool.query(
+        `SELECT id FROM dining_tables WHERE store_id = $1 ORDER BY id LIMIT 1`, [storeB]
+      );
+      const t = existing.rows[0]
+        ? { id: existing.rows[0].id }
+        : (await pool.query(
+            `INSERT INTO dining_tables (store_id, area, table_no, seat_count) VALUES ($1, '大厅', $2, 4) RETURNING id`,
+            [storeB, `TCP1B${tcSeq}`]
+          )).rows[0];
+      const list = await request(app).get(`/api/v1/tables?store_id=${storeB}`).set(auth(managerAToken));
+      expect(list.status).toBe(403);
+      expect(list.body.code).toBe(40301);
+      const changed = await request(app).patch(`/api/v1/tables/${t.id}`)
+        .set(auth(managerAToken)).send({ seat_count: 8 });
+      expect(changed.status).toBe(403);
+      expect(changed.body.code).toBe(40301);
+    });
+
+    it('TC-F-009-05 F-009 停用桌台不出现在带位可选列表中', async () => {
+      const t = await tcTable();
+      const disabled = await request(app).patch(`/api/v1/tables/${t.id}`)
+        .set(auth(managerAToken)).send({ enabled: false });
+      expect(disabled.status).toBe(200);
+      const selectable = await request(app)
+        .get(`/api/v1/tables?store_id=${storeA}&selectable=1&page=1&pageSize=100`)
+        .set(auth(managerAToken));
+      expect(selectable.body.data.items.some((x) => x.id === t.id)).toBe(false);
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(managerAToken));
+      expect(board.body.data.items.some((x) => x.id === t.id)).toBe(false);
+    });
+
+    it('TC-F-010-01 F-010 带位成功后桌台状态变为 SEATED，看板上可见人数与带位时间', async () => {
+      const t = await tcTable();
+      const seat = await request(app).post(`/api/v1/tables/${t.id}/seat`)
+        .set(auth(waiterAToken)).send({ guest_count: 3 });
+      expect(seat.status).toBe(200);
+      expect(seat.body.data.status).toBe('SEATED');
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(managerAToken));
+      const item = board.body.data.items.find((x) => x.id === t.id);
+      expect(item.status).toBe('SEATED');
+      expect(Number(item.guest_count)).toBe(3);
+      expect(item.seated_at).toBeTruthy();
+    });
+
+    it('TC-F-010-03 F-010 带位不产生订单记录', async () => {
+      const t = await tcTable();
+      const seat = await request(app).post(`/api/v1/tables/${t.id}/seat`)
+        .set(auth(waiterAToken)).send({ guest_count: 2 });
+      expect(seat.status).toBe(200);
+      const orders = await pool.query('SELECT COUNT(*)::int AS n FROM orders WHERE table_id = $1', [t.id]);
+      expect(orders.rows[0].n).toBe(0);
+    });
+
+    it('TC-F-010-04 F-010 带位操作产生一条操作日志', async () => {
+      const t = await tcTable();
+      await request(app).post(`/api/v1/tables/${t.id}/seat`)
+        .set(auth(waiterAToken)).send({ guest_count: 2 });
+      const logs = await pool.query(
+        `SELECT id FROM operation_log WHERE target_id = $1 AND action LIKE '%SEAT%'`, [String(t.id)]
+      );
+      expect(logs.rows.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('TC-F-011-01 F-011 看板中每张桌台的状态与数据库中的实际状态一致', async () => {
+      const dbTables = await pool.query(
+        `SELECT id, status FROM dining_tables WHERE store_id = $1 AND enabled = TRUE`, [storeA]
+      );
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(cashierAToken));
+      expect(board.status).toBe(200);
+      for (const row of dbTables.rows) {
+        const item = board.body.data.items.find((t) => t.id === row.id);
+        expect(item).toBeTruthy();
+        expect(item.status).toBe(row.status);
+      }
+    });
+
+    it('TC-F-011-02 F-011 ORDERED 状态的桌台显示关联订单号', async () => {
+      const t = await tcTable();
+      const orderNo = `ORD-TCP1-BOARD-${tcSeq}`;
+      const cashierId = (await pool.query(`SELECT id FROM users WHERE username = 'cash_a'`)).rows[0].id;
+      const shift = await pool.query(
+        `SELECT id FROM shifts WHERE store_id = $1 AND status = 'OPEN' LIMIT 1`, [storeA]
+      );
+      const order = await pool.query(
+        `INSERT INTO orders (order_no, store_id, table_id, shift_id, status, guest_count,
+           gross_fen, discount_fen, rounding_fen, receivable_fen, paid_fen, opened_by)
+         VALUES ($1, $2, $3, $4, 'OPEN', 2, 1000, 0, 0, 1000, 0, $5) RETURNING id`,
+        [orderNo, storeA, t.id, shift.rows[0].id, cashierId]
+      );
+      await pool.query(
+        `UPDATE dining_tables SET status = 'ORDERED', current_order_id = $2, guest_count = 2, seated_at = NOW() WHERE id = $1`,
+        [t.id, order.rows[0].id]
+      );
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(cashierAToken));
+      const item = board.body.data.items.find((x) => x.id === t.id);
+      expect(item.status).toBe('ORDERED');
+      expect(item.order_no).toBe(orderNo);
+    });
+
+    it('TC-F-011-04 F-011 WAITER 看到的看板不含任何金额字段', async () => {
+      const board = await request(app).get(`/api/v1/tables/board?store_id=${storeA}`)
+        .set(auth(waiterAToken));
+      expect(board.status).toBe(200);
+      expect(moneyOrMemberLeak(board.body)).toBe(false);
+      for (const item of board.body.data.items) {
+        expect(Object.keys(item).some((k) => /fen|amount|price|pay/i.test(k))).toBe(false);
+      }
+    });
+
+    it('TC-F-011-05 F-011 MANAGER 查询其他门店看板返回 40301', async () => {
+      const cross = await request(app).get(`/api/v1/tables/board?store_id=${storeB}`)
+        .set(auth(managerAToken));
+      expect(cross.status).toBe(403);
+      expect(cross.body.code).toBe(40301);
+    });
+
+    it('TC-F-012-01 F-012 终端登记后出现在门店终端列表中', async () => {
+      tcSeq += 1;
+      const code = `TCP1POS${tcSeq}`;
+      const created = await request(app).post('/api/v1/terminals').set(auth(managerAToken))
+        .set('Idempotency-Key', idem(`tc-term-${tcSeq}`))
+        .send({ store_id: storeA, terminal_code: code, name: 'P1终端' });
+      expect(created.status).toBe(200);
+      const list = await request(app)
+        .get(`/api/v1/terminals?store_id=${storeA}&page=1&pageSize=100`)
+        .set(auth(managerAToken));
+      expect(list.body.data.items.some((x) => x.id === created.body.data.id && x.terminal_code === code)).toBe(true);
+    });
+
+    it('TC-F-012-03 F-012 停止心跳 30 秒后状态自动变为 OFFLINE', async () => {
+      tcSeq += 1;
+      const created = await request(app).post('/api/v1/terminals').set(auth(managerAToken))
+        .send({ store_id: storeA, terminal_code: `TCP1OFF${tcSeq}`, name: '离线终端' });
+      expect(created.status).toBe(200);
+      await pool.query(
+        `UPDATE terminals SET last_heartbeat_at = NOW() - INTERVAL '31 seconds' WHERE id = $1`,
+        [created.body.data.id]
+      );
+      const { runTerminalOfflineSweep } = require('../server/jobs/terminal-offline');
+      await runTerminalOfflineSweep(pool);
+      const list = await request(app)
+        .get(`/api/v1/terminals?store_id=${storeA}&page=1&pageSize=100`)
+        .set(auth(managerAToken));
+      expect(list.body.data.items.find((x) => x.id === created.body.data.id).status).toBe('OFFLINE');
+    });
+
+    it('TC-F-012-04 F-012 恢复心跳后状态回到 ONLINE', async () => {
+      tcSeq += 1;
+      const created = await request(app).post('/api/v1/terminals').set(auth(managerAToken))
+        .send({ store_id: storeA, terminal_code: `TCP1ON${tcSeq}`, name: '恢复终端' });
+      await pool.query(
+        `UPDATE terminals SET last_heartbeat_at = NOW() - INTERVAL '31 seconds' WHERE id = $1`,
+        [created.body.data.id]
+      );
+      const { runTerminalOfflineSweep } = require('../server/jobs/terminal-offline');
+      await runTerminalOfflineSweep(pool);
+      const beat = await request(app).post(`/api/v1/terminals/${created.body.data.id}/heartbeat`)
+        .set(auth(cashierAToken)).send({});
+      expect(beat.status).toBe(200);
+      expect(beat.body.data.status).toBe('ONLINE');
+    });
+
+    it('TC-F-012-05 F-012 心跳上报失败不阻塞收银端的任何收银操作', async () => {
+      const failedBeat = await request(app).post('/api/v1/terminals/999999/heartbeat')
+        .set(auth(cashierAToken)).send({});
+      expect(failedBeat.status).toBe(404);
+      const t = await tcTable();
+      const seat = await request(app).post(`/api/v1/tables/${t.id}/seat`)
+        .set(auth(waiterAToken)).send({ guest_count: 1 });
+      expect(seat.status).toBe(200);
+      expect(seat.body.data.status).toBe('SEATED');
+      const opened = await request(app).post('/api/v1/orders').set(auth(cashierAToken))
+        .set('Idempotency-Key', idem(`tc-order-${tcSeq}`))
+        .send({ table_id: t.id });
+      expect(opened.status).toBe(200);
+    });
+  });
+
   it('非 OWNER 不能维护门店档案', async () => {
     const denied = await request(app)
       .post('/api/v1/stores')
